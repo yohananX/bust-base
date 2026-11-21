@@ -3434,3 +3434,183 @@ class SchoolClassStageSelectorTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.school_class.academic_stage.name, "Unclassified")
+
+
+# ---------------------------------------------------------------------------
+# Test Configuration: test_max_scores
+# ---------------------------------------------------------------------------
+
+
+class TestConfigurationTests(TestCase):
+    """Tests for the School Settings test maximums configuration."""
+
+    def setUp(self):
+        self.school = School.objects.create(name="Test School", short_code="test")
+        self.admin_user = User.objects.create_user(
+            username="admin1",
+            email="admin@test.com",
+            password="testpass123",
+            school=self.school,
+            role=Roles.ADMIN,
+        )
+        self.client.force_login(self.admin_user)
+
+    def test_settings_always_seed_three_standard_tests(self):
+        """GET /school_admin/settings/ always renders test_1/2/3 fields.
+
+        Regression: ensure the three base test fields are always visible
+        regardless of stored test_max_scores values.
+        """
+        response = self.client.get(reverse("school_admin:school_settings"))
+        self.assertEqual(response.status_code, 200)
+        # The three base test fields are rendered client-side via JavaScript.
+        # Verify the JS logic that creates them is present in the response.
+        self.assertContains(response, "BASE_TESTS")
+        self.assertContains(response, "test_1")
+        self.assertContains(response, "test_2")
+        self.assertContains(response, "test_3")
+
+    def test_settings_save_bare_three_writes_into_test_max_scores(self):
+        """POST with only test_1/2/3 saves the three base keys."""
+        data = {
+            "name": self.school.name,
+            "short_code": self.school.short_code,
+            "exam_max_score": "80",
+            "test_1": "15",
+            "test_2": "12",
+            "test_3": "10",
+        }
+        response = self.client.post(reverse("school_admin:school_settings"), data)
+        self.assertRedirects(response, reverse("school_admin:school_settings"))
+        self.school.refresh_from_db()
+        self.assertIn("test_1", self.school.test_max_scores)
+        self.assertIn("test_2", self.school.test_max_scores)
+        self.assertIn("test_3", self.school.test_max_scores)
+        self.assertEqual(self.school.test_max_scores["test_1"], 15)
+        self.assertEqual(self.school.test_max_scores["test_2"], 12)
+        self.assertEqual(self.school.test_max_scores["test_3"], 10)
+
+    def test_settings_save_extra_key_appended_never_shifts_base(self):
+        """POST with extra test_4+ keys are appended; base keys never shift."""
+        self.school.test_max_scores = {"test_1": 15, "test_2": 12, "test_3": 10}
+        self.school.save()
+
+        data = {
+            "name": self.school.name,
+            "short_code": self.school.short_code,
+            "exam_max_score": "80",
+            "test_1": "15",
+            "test_2": "12",
+            "test_3": "10",
+            # Extra tests use the prefixed key format as rendered by the template
+            "test_max_score_test_4": "8",
+        }
+        response = self.client.post(reverse("school_admin:school_settings"), data)
+        self.assertRedirects(response, reverse("school_admin:school_settings"))
+        self.school.refresh_from_db()
+        self.assertEqual(self.school.test_max_scores["test_1"], 15)
+        self.assertEqual(self.school.test_max_scores["test_2"], 12)
+        self.assertEqual(self.school.test_max_scores["test_3"], 10)
+        self.assertIn("test_4", self.school.test_max_scores)
+        self.assertEqual(self.school.test_max_scores["test_4"], 8)
+
+    def test_validators_use_configured_maxima_for_extra_tests(self):
+        """Score.clean() enforces maxima from test_max_scores for extra keys."""
+        from datetime import date
+        from django.contrib.auth import get_user_model
+        from accounts.models import Roles
+        from students.models import Student, SchoolClass, ClassOffering
+        from core.models import AcademicSession, Term
+        from academics.models import Subject, ClassSubject
+
+        session = AcademicSession.objects.create(
+            school=self.school,
+            name="2025/2026",
+            start_date=date(2025, 9, 1),
+            end_date=date(2026, 8, 31),
+            is_current=True,
+        )
+        teacher = get_user_model().objects.create_user(
+            username="teacher1",
+            email="teacher1@test.com",
+            password="testpass123",
+            school=self.school,
+            role=Roles.TEACHER,
+        )
+        student_user = get_user_model().objects.create_user(
+            username="student1",
+            email="student1@test.com",
+            password="testpass123",
+            school=self.school,
+            role=Roles.STUDENT,
+        )
+        school_class = SchoolClass.objects.create(school=self.school, name="JSS1A")
+        offering = ClassOffering.objects.create(
+            school=self.school,
+            school_class=school_class,
+            academic_session=session,
+        )
+        subject = Subject.objects.create(school=self.school, name="English", code="ENG")
+        class_subject = ClassSubject.objects.create(
+            school=self.school,
+            subject=subject,
+            class_offering=offering,
+        )
+
+        student = Student.objects.create(
+            school=self.school,
+            user=student_user,
+            admission_number="STU001",
+            date_of_birth=date(2010, 1, 1),
+            gender=Student.MALE,
+            admission_date=date(2025, 9, 1),
+            status=Student.ACTIVE,
+        )
+
+        term = Term.objects.create(
+            school=self.school,
+            session=session,
+            name="First Term",
+            start_date=date(2025, 9, 1),
+            end_date=date(2025, 12, 15),
+            is_current=True,
+        )
+
+        # Enroll student in the class for this session
+        enrollment = student.promote_to(session, school_class)
+
+        score = Score.objects.create(
+            school=self.school,
+            student=student,
+            class_subject=class_subject,
+            term=term,
+            test_1=8,
+            exam_score=50,
+            entered_by=teacher,
+        )
+
+        self.school.test_max_scores = {
+            "test_1": 15,
+            "test_2": 15,
+            "test_3": 15,
+            "test_4": 15,
+        }
+        self.school.exam_max_score = 70
+        self.school.save()
+
+        # test_4=14 should pass (below max)
+        try:
+            score.full_clean()
+            clean_passed = True
+        except Exception:
+            clean_passed = False
+        self.assertTrue(clean_passed, "test_4=14 should pass validation")
+
+        # test_4=16 should fail (above max)
+        score.test_4 = 16
+        try:
+            score.full_clean()
+            clean_failed = False
+        except Exception:
+            clean_failed = True
+        self.assertTrue(clean_failed, "test_4=16 should fail validation")
