@@ -172,7 +172,7 @@ class BankTransferEndToEndTest(TestCase):
             self.assertIn('Bank transfer confirmed', log.subject)
 
     def test_bank_transfer_reject_path(self):
-        """Checkout -> admin reject -> payment FAILED -> notifications."""
+        """Checkout -> admin reject -> payment REJECTED -> notifications."""
 
         # Step 1: Parent submits bank transfer with proof
         response = self._post_checkout()
@@ -181,15 +181,21 @@ class BankTransferEndToEndTest(TestCase):
         payment = Payment.objects.get(method=Payment.Method.BANK_TRANSFER)
         self.assertEqual(payment.status, Payment.Status.PENDING)
 
-        # Step 2: Admin rejects the transfer
+        # Step 2: Admin rejects the transfer with the required reason
         self.client.force_login(self.admin_user)
         reject_resp = self.client.post(
-            reverse('school_admin:pending_transfer_reject', args=[payment.pk])
+            reverse('school_admin:pending_transfer_reject', args=[payment.pk]),
+            {'rejection_reason': 'Amount does not match the invoice'},
         )
         self.assertEqual(reject_resp.status_code, 302)
 
         payment.refresh_from_db()
-        self.assertEqual(payment.status, Payment.Status.FAILED)
+        self.assertEqual(payment.status, Payment.Status.REJECTED)
+        self.assertEqual(
+            payment.rejection_reason, 'Amount does not match the invoice'
+        )
+        self.assertEqual(payment.reviewed_by, self.admin_user)
+        self.assertIsNotNone(payment.reviewed_at)
 
         # Balance unchanged
         self.invoice.refresh_from_db()

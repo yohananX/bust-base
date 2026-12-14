@@ -539,6 +539,18 @@ def handle_webhook(request):
     data = event.get('data') or {}
 
     with transaction.atomic():
+        # Tenant gate: a charge event must resolve to a school before any
+        # side effects. Without a tenant we cannot safely act on the event.
+        if event_name == 'charge.success' or (
+            event_name is not None and event_name.startswith('charge.')
+        ):
+            if _resolve_event_school(event) is None:
+                logger.error(
+                    f'Webhook rejected: tenant school could not be resolved '
+                    f'for {event_name} reference {data.get("reference")}'
+                )
+                return JsonResponse({'status': 'school not resolved'}, status=400)
+
         # Log every event before dispatch (unhandled events are logged too)
         webhook_log = _create_webhook_log(
             event_name, event, request.META.get('REMOTE_ADDR')
