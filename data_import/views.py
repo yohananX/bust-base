@@ -1,10 +1,9 @@
 import csv
-import io
 import os
 import tempfile
 from contextlib import contextmanager
 
-from django.http import HttpResponse
+from django.core.exceptions import ValidationError
 from django.shortcuts import render, redirect
 from django.urls import reverse
 from django.views.generic.base import View
@@ -12,7 +11,9 @@ from django.contrib import messages
 
 from accounts.mixins import RoleRequiredMixin
 from accounts.models import Roles
-from data_import.importers import ClassImporter, SubjectImporter, StudentImporter, StaffImporter, IMPORTERS, TEMPLATES
+from core.models import AcademicSession
+from data_import.forms import CSVImportForm
+from data_import.importers import IMPORTERS, TEMPLATES
 from data_import.models import ImportLog
 
 
@@ -23,7 +24,11 @@ def _temp_csv_path(rows):
     The file is automatically deleted when the context exits.
     """
     tmp = tempfile.NamedTemporaryFile(
-        mode='w', newline='', suffix='.csv', delete=False, encoding='utf-8',
+        mode="w",
+        newline="",
+        suffix=".csv",
+        delete=False,
+        encoding="utf-8",
     )
     try:
         if rows:
@@ -36,75 +41,135 @@ def _temp_csv_path(rows):
         os.unlink(tmp.name)
 
 
+def _import_logs(school):
+    return (
+        ImportLog.objects.filter(school=school)
+        .select_related(
+            "imported_by",
+        )
+        .order_by("-imported_at")[:20]
+    )
+
+
+def _page_context(request):
+    sessions = list(
+        AcademicSession.objects.filter(
+            school=request.school,
+        ).order_by("-is_current", "-start_date", "-pk")
+    )
+    default_session = next(
+        (session for session in sessions if session.is_current), None
+    )
+    return {
+        "logs": _import_logs(request.school),
+        "import_types": ImportLog.IMPORT_TYPES,
+        "academic_sessions": sessions,
+        "default_session": default_session,
+        "selected_session_id": default_session.pk if default_session else "",
+        "selected_import_type": "",
+    }
+
+
+def _render_step(request, template, context):
+    if request.headers.get("HX-Request") == "true":
+        return render(request, template, context)
+    page_context = _page_context(request)
+    page_context.update(context)
+    page_context["step_template"] = template
+    page_context["selected_import_type"] = context.get("import_type", "")
+    selected_session = context.get("academic_session")
+    if context.get("import_type") == "subjects":
+        page_context["selected_session_id"] = (
+            selected_session.pk if selected_session else ""
+        )
+    return render(request, "data_import/import.html", page_context)
+
+
+def _import_error(request, errors):
+    if request.headers.get("HX-Request") == "true":
+        return render(
+            request,
+            "data_import/partials/_error.html",
+            {
+                "error_messages": errors,
+            },
+        )
+    for error in errors:
+        messages.error(request, error)
+    return redirect("data_import:import")
+
+
 class DataImportView(RoleRequiredMixin, View):
     """Show upload form with import history."""
 
     allowed_roles = [Roles.ADMIN]
 
     def get(self, request):
-        logs = ImportLog.objects.filter(school=request.school).order_by('-imported_at')[:20]
-        return render(request, 'data_import/import.html', {
-            'logs': logs,
-            'import_types': ImportLog.IMPORT_TYPES,
-        })
+        return render(request, "data_import/import.html", _page_context(request))
 
     def post(self, request):
-        csv_file = request.FILES.get('csv_file')
-        import_type = request.POST.get('import_type', '').strip()
-
-        if not csv_file:
-            messages.error(request, 'Please select a CSV file to upload.')
-            return redirect('data_import:import')
-
-        if import_type not in IMPORTERS:
-            messages.error(request, 'Invalid import type.')
-            return redirect('data_import:import')
-
-        # Read and parse the CSV
-        try:
-            decoded = csv_file.read().decode('utf-8-sig')
-            reader = csv.DictReader(io.StringIO(decoded))
-            all_rows = list(reader)
-        except Exception as e:
-            messages.error(request, f'Error reading CSV file: {e}')
-            return redirect('data_import:import')
-
-        if not all_rows:
-            messages.error(request, 'The CSV file is empty or has no data rows.')
-            return redirect('data_import:import')
+        # A failed replacement upload must not leave an older file confirmable.
+        request.session.pop("import_data", None)
+        form = CSVImportForm(request.POST, request.FILES, school=request.school)
+        if not form.is_valid():
+            return _import_error(
+                request,
+                [str(error) for errors in form.errors.values() for error in errors],
+            )
+        csv_file = form.cleaned_data["csv_file"]
+        import_type = form.cleaned_data["import_type"]
+        all_rows = form.cleaned_data["rows"]
+        academic_session = form.cleaned_data["academic_session_id"]
+        importer_kwargs = {}
+        if import_type == "subjects":
+            importer_kwargs["academic_session"] = academic_session
 
         # Run dry_run to get created/skipped/error counts
         with _temp_csv_path(all_rows) as tmp_path:
             importer_class = IMPORTERS[import_type]
-            importer = importer_class(school=request.school, dry_run=True, verbose=False)
+            importer = importer_class(
+                school=request.school,
+                dry_run=True,
+                verbose=False,
+                **importer_kwargs,
+            )
             dry_result = importer.import_csv(tmp_path)
 
         # Store data in session for confirmation
-        request.session['import_data'] = {
-            'type': import_type,
-            'filename': csv_file.name,
-            'rows': [dict(r) for r in all_rows],
+        request.session["import_data"] = {
+            "type": import_type,
+            "filename": csv_file.name,
+            "rows": [dict(r) for r in all_rows],
+            "school_id": request.school.pk,
+            "academic_session_id": academic_session.pk if academic_session else None,
+            "can_confirm": dry_result["created"] > 0,
         }
 
-        headers = reader.fieldnames or []
+        headers = form.cleaned_data["headers"]
         # Convert to list of lists for template rendering (dict key access is tricky in Django templates)
         preview_rows = []
         for row in all_rows[:10]:
-            preview_rows.append([row.get(h, '') for h in headers])
+            preview_rows.append([row.get(h, "") for h in headers])
 
-        error_rows = [e['row'] for e in dry_result.get('errors', [])]
+        error_rows = [e["row"] for e in dry_result.get("errors", [])]
 
         context = {
-            'import_type': import_type,
-            'filename': csv_file.name,
-            'total_rows': len(all_rows),
-            'preview_rows': preview_rows,
-            'headers': headers,
-            'dry_result': dry_result,
-            'error_rows': error_rows,
+            "import_type": import_type,
+            "filename": csv_file.name,
+            "total_rows": len(all_rows),
+            "preview_rows": preview_rows,
+            "headers": headers,
+            "dry_result": dry_result,
+            "error_rows": error_rows,
+            "academic_session": academic_session,
+            "has_row_sessions": any(
+                row.get("session_name", "").strip() for row in all_rows
+            ),
+            "can_confirm": dry_result["created"] > 0,
+            "step_state": "preview",
         }
 
-        return render(request, 'data_import/partials/_preview.html', context)
+        return _render_step(request, "data_import/partials/_preview.html", context)
 
 
 class DataImportConfirmView(RoleRequiredMixin, View):
@@ -113,19 +178,58 @@ class DataImportConfirmView(RoleRequiredMixin, View):
     allowed_roles = [Roles.ADMIN]
 
     def post(self, request):
-        import_data = request.session.get('import_data')
+        import_data = request.session.get("import_data")
         if not import_data:
-            messages.error(request, 'No import data found. Please upload a file again.')
-            return redirect('data_import:import')
+            return _import_error(
+                request, ["No import preview found. Upload a file again."]
+            )
 
-        import_type = import_data['type']
-        filename = import_data['filename']
-        rows = import_data['rows']
+        if (
+            import_data.get("school_id", request.school.pk) != request.school.pk
+            or import_data.get("type") not in IMPORTERS
+            or not import_data.get("can_confirm", True)
+        ):
+            request.session.pop("import_data", None)
+            return _import_error(
+                request,
+                [
+                    "This preview cannot be imported. Check your file and preview it again.",
+                ],
+            )
+
+        import_type = import_data["type"]
+        filename = import_data["filename"]
+        rows = import_data["rows"]
+        academic_session = None
+        importer_kwargs = {}
+        if import_type == "subjects":
+            session_field = CSVImportForm(school=request.school).fields[
+                "academic_session_id"
+            ]
+            try:
+                academic_session = session_field.clean(
+                    import_data.get("academic_session_id")
+                )
+            except ValidationError:
+                request.session.pop("import_data", None)
+                return _import_error(
+                    request,
+                    [
+                        "The selected academic session is no longer available. "
+                        "Choose a session and preview your file again.",
+                    ],
+                )
+            importer_kwargs["academic_session"] = academic_session
 
         # Write rows to a temporary CSV file for the importer
         with _temp_csv_path(rows) as tmp_path:
             importer_class = IMPORTERS[import_type]
-            importer = importer_class(school=request.school, dry_run=False, verbose=False)
+            importer = importer_class(
+                school=request.school,
+                dry_run=False,
+                verbose=False,
+                **importer_kwargs,
+            )
             result = importer.import_csv(tmp_path)
 
             # Create import log
@@ -133,36 +237,42 @@ class DataImportConfirmView(RoleRequiredMixin, View):
                 school=request.school,
                 import_type=import_type,
                 filename=filename,
-                total_rows=result['total'],
-                created_count=result['created'],
-                skipped_count=result['skipped'],
-                error_count=len(result['errors']),
-                errors=result['errors'],
+                total_rows=result["total"],
+                created_count=result["created"],
+                skipped_count=result["skipped"],
+                error_count=len(result["errors"]),
+                errors=result["errors"],
                 dry_run=False,
                 imported_by=request.user,
             )
 
             # One summary notification for all admins
             from notifications.utils import notify_admins
+
             notify_admins(
                 school=request.school,
-                subject=f'Import complete: {result["created"]} {import_type} records',
+                subject=f"Import complete: {result['created']} {import_type} records",
                 message=(
-                    f'Import of {filename}: {result["created"]} created, '
-                    f'{result["skipped"]} skipped, {len(result["errors"])} errors.'
+                    f"Import of {filename}: {result['created']} created, "
+                    f"{result['skipped']} skipped, {len(result['errors'])} errors."
                 ),
-                reference=f'import:{log.id}',
-                url=reverse('data_import:import'),
+                reference=f"import:{log.id}",
+                url=reverse("data_import:import"),
             )
 
             # Clear session data
-            del request.session['import_data']
+            del request.session["import_data"]
 
             context = {
-                'log': log,
-                'result': result,
+                "log": log,
+                "result": result,
+                "import_type": import_type,
+                "academic_session": academic_session,
+                "step_state": "complete",
+                "logs": _import_logs(request.school),
+                "refresh_history": request.headers.get("HX-Request") == "true",
             }
-            return render(request, 'data_import/partials/_results.html', context)
+            return _render_step(request, "data_import/partials/_results.html", context)
 
 
 class DataImportTemplateDownloadView(RoleRequiredMixin, View):
@@ -172,12 +282,12 @@ class DataImportTemplateDownloadView(RoleRequiredMixin, View):
 
     def get(self, request, type):
         if type not in TEMPLATES:
-            messages.error(request, 'Invalid template type.')
-            return redirect('data_import:import')
+            messages.error(request, "Invalid template type.")
+            return redirect("data_import:import")
 
         content = TEMPLATES[type]
         from core.utils import csv_response
 
-        response = csv_response(f'{type}_template.csv')
+        response = csv_response(f"{type}_template.csv")
         response.write(content)
         return response

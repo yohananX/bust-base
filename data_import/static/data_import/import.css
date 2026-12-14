@@ -1,0 +1,185 @@
+.data-import-page [hidden] {
+  display: none !important;
+}
+
+.data-import-page code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+
+.import-fallback-alert {
+  padding: 1rem;
+  margin-block: 1rem;
+  border: 1px solid var(--color-status-danger);
+  border-radius: 0.65rem;
+  background: var(--color-status-danger-tint);
+  color: var(--color-status-danger);
+}
+
+.import-step-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 1px solid var(--color-line);
+  border-radius: 50%;
+  background: var(--color-surface);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-import-step][aria-current="step"] {
+  color: var(--color-primary);
+}
+
+[data-import-step][aria-current="step"] .import-step-dot {
+  background: var(--color-primary-tint);
+  border-color: var(--color-primary);
+}
+
+.import-control {
+  display: block;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 0.65rem;
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-size: 0.875rem;
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.import-control:hover,
+.import-control:focus-visible {
+  border-color: var(--color-primary);
+  background: var(--color-surface);
+}
+
+.import-control:disabled {
+  cursor: wait;
+}
+
+.import-form[data-enhanced="true"][data-subject="false"] .import-type-field {
+  grid-column: 1 / -1;
+}
+
+.import-file-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  color: var(--color-ink-muted);
+  font-size: 0.875rem;
+}
+
+.import-file-input::file-selector-button {
+  min-height: 2.75rem;
+  margin-right: 0.75rem;
+  padding: 0.6rem 1rem;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 0.5rem;
+  background: var(--color-surface);
+  color: var(--color-primary);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.import-file-input::file-selector-button:hover {
+  background: var(--color-primary-tint);
+  border-color: var(--color-primary);
+}
+
+.import-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0.65rem 1.1rem;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 0.65rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-align: center;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.import-button-primary {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-surface);
+}
+
+.import-button-primary:hover {
+  background: var(--color-primary-hover);
+  border-color: var(--color-primary-hover);
+}
+
+.import-button-secondary {
+  background: var(--color-surface);
+  color: var(--color-ink);
+}
+
+.import-button-secondary:hover {
+  border-color: var(--color-primary);
+  background: var(--color-primary-tint);
+}
+
+.import-button:disabled {
+  background: var(--color-surface-muted);
+  border-color: var(--color-line);
+  color: var(--color-ink-muted);
+  cursor: wait;
+}
+
+.import-submit {
+  min-width: 11rem;
+}
+
+.import-busy,
+.htmx-request .import-idle {
+  display: none;
+}
+
+.htmx-request .import-busy {
+  display: inline;
+}
+
+.import-template-link {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  min-height: 4rem;
+  padding: 0.8rem 0.5rem;
+  border-radius: 0.5rem;
+  transition: background var(--transition-fast);
+}
+
+.import-template-link:hover {
+  background: var(--color-primary-tint);
+}
+
+.import-preview-table {
+  min-width: 100%;
+  width: max-content;
+}
+
+.import-preview-table td {
+  max-width: 24rem;
+  overflow-wrap: anywhere;
+}
+
+.import-table-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line-strong) var(--color-paper);
+}
+
+.import-table-scroll::-webkit-scrollbar {
+  height: 0.5rem;
+}
+
+.import-table-scroll::-webkit-scrollbar-thumb {
+  background: var(--color-line-strong);
+  border-radius: 0.25rem;
+}

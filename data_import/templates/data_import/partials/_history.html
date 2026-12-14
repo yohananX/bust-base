@@ -1,0 +1,30 @@
+<section id="import-history" class="bg-surface border border-line rounded-xl min-w-0 overflow-hidden" aria-labelledby="history-title" {% if refresh_history %}hx-swap-oob="true"{% endif %}>
+  <div class="px-5 py-5 sm:px-6 flex flex-wrap items-center justify-between gap-2 {% if logs %}border-b border-line{% endif %}">
+    <h3 id="history-title" class="text-lg font-display font-semibold text-ink">Import history</h3>
+    {% if logs %}<p class="text-xs text-ink-muted">Latest {{ logs|length }} completed import{{ logs|length|pluralize }}</p>{% endif %}
+  </div>
+  {% if logs %}
+  <div class="import-table-scroll overflow-x-auto" role="region" aria-label="Import history table" tabindex="0">
+    <table class="w-full min-w-[48rem] text-sm">
+      <caption class="sr-only">Recent completed CSV imports for this school</caption>
+      <thead class="bg-surface-muted text-left text-xs text-ink-muted"><tr>
+        <th scope="col" class="px-5 py-3 font-semibold">File &amp; date</th><th scope="col" class="px-4 py-3 font-semibold">Type</th><th scope="col" class="px-4 py-3 font-semibold text-right">Rows</th><th scope="col" class="px-4 py-3 font-semibold text-right">Created</th><th scope="col" class="px-4 py-3 font-semibold text-right">Skipped</th><th scope="col" class="px-4 py-3 font-semibold text-right">Errors</th><th scope="col" class="px-5 py-3 font-semibold">Imported by</th>
+      </tr></thead>
+      <tbody class="divide-y divide-line">
+        {% for log in logs %}<tr class="hover:bg-paper">
+          <th scope="row" class="px-5 py-4 text-left font-normal"><span class="block text-sm font-medium text-ink break-all max-w-xs">{{ log.filename }}</span><time datetime="{{ log.imported_at|date:'c' }}" class="block mt-1 text-xs text-ink-muted">{{ log.imported_at|date:"d M Y, H:i" }}</time></th>
+          <td class="px-4 py-4"><span class="inline-flex px-2.5 py-1 rounded-lg bg-primary-tint text-xs font-medium text-primary">{{ log.get_import_type_display }}</span></td>
+          <td class="px-4 py-4 tabular-nums text-right text-ink">{{ log.total_rows }}</td>
+          <td class="px-4 py-4 tabular-nums text-right font-medium text-success">{{ log.created_count }}</td>
+          <td class="px-4 py-4 tabular-nums text-right text-warning">{{ log.skipped_count }}</td>
+          <td class="px-4 py-4 tabular-nums text-right {% if log.error_count %}text-danger font-medium{% else %}text-ink-muted{% endif %}">{{ log.error_count }}</td>
+          <td class="px-5 py-4 text-xs text-ink-muted">{% if log.imported_by %}{{ log.imported_by.get_full_name|default:log.imported_by.username }}{% else %}System{% endif %}</td>
+        </tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="sm:hidden px-5 py-2 text-xs text-ink-muted bg-paper border-t border-line">Swipe the table to see all columns.</p>
+  {% else %}
+  <div class="px-5 pb-6 sm:px-6 flex items-start gap-3 text-ink-muted"><i data-lucide="history" class="w-5 h-5 mt-0.5 shrink-0" aria-hidden="true"></i><div><p class="text-sm font-medium text-ink">Your first import starts here</p><p class="mt-1 text-xs leading-relaxed">Completed imports will appear here with their row counts and any errors.</p></div></div>
+  {% endif %}
+</section>
