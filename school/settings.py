@@ -14,6 +14,7 @@ configuration section refuses to boot on placeholder or unsafe values.
 
 from pathlib import Path
 import logging
+import os
 import socket
 
 import environ
@@ -23,7 +24,10 @@ from django.core.exceptions import ImproperlyConfigured
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 env = environ.Env()
-env.read_env(BASE_DIR / ".env")
+# The env file location is overridable so tests can prove the production guard
+# without a developer's local .env filling in values they explicitly removed.
+# Deployments set real environment variables; this file is a development aid.
+env.read_env(os.environ.get("DJANGO_ENV_FILE", BASE_DIR / ".env"))
 
 
 # ─── Core flags ─────────────────────────────────────────────────────────────

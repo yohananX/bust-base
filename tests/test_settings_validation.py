@@ -8,6 +8,7 @@ mutating the already-loaded settings module.
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from django.test import SimpleTestCase
@@ -56,6 +57,11 @@ def _clean_env():
     for key in _MANAGED_KEYS:
         env.pop(key, None)
     env["PYTHONPATH"] = str(BASE_DIR)
+    # Point at an absent file so a developer's local .env (or CI's) cannot
+    # re-supply values these tests deliberately remove.
+    env["DJANGO_ENV_FILE"] = os.path.join(
+        tempfile.gettempdir(), "bust-base-guard-test-absent.env"
+    )
     return env
 
 
