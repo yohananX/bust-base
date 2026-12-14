@@ -20,6 +20,12 @@ device browser  →  http://portal.ghis.sch  →  Caddy :80  →  Waitress 127.0
   LAN deployment** — the production guard in `school/settings.py` refuses
   plain-HTTP boots otherwise. Never use this configuration on an
   internet-facing host.
+- **Do not set** `SECURE_SSL_REDIRECT`, HSTS, `SESSION_COOKIE_SECURE`, or
+  `CSRF_COOKIE_SECURE` on this deployment: there is no TLS listener, so secure
+  cookies and redirects would break login for every LAN device.
+- `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS` are explicit in `.env`
+  (`portal.ghis.sch`, `192.168.0.50`). In `DEBUG=True` the app also adds the
+  host's own LAN IPs; production (`DEBUG=False`) does not.
 
 ## What is already prepared (committed to the repo)
 
