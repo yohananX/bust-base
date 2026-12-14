@@ -1,5 +1,29 @@
 # Production Runbook
 
+## Deployment topology
+
+- **Web:** the Docker image runs `uvicorn school.asgi:application` on port 8000
+  (see `Dockerfile`). `entrypoint.sh` waits for PostgreSQL, runs
+  `migrate --noinput`, collects static files, then starts the web process.
+- **Worker:** runs `python manage.py qcluster` with
+  `SKIP_MIGRATE=1`/`SKIP_COLLECTSTATIC=1`, so migrations and static collection
+  happen once per deployment (in `web`), not concurrently in both services.
+- **Database:** `docker-compose.yml` runs PostgreSQL 16. The container is
+  initialised from `POSTGRES_DB`/`POSTGRES_USER`/`POSTGRES_PASSWORD`, which must
+  match `DATABASE_URL`.
+- **Cache:** Redis 7, bound to `127.0.0.1:6379` in Compose. Redis is the Django
+  cache; Django-Q2 uses the database ORM as its broker.
+- **TLS:** Compose publishes the app on `127.0.0.1:8000`. A TLS-terminating
+  reverse proxy on the host (Caddy, nginx, or a cloud load balancer) publishes
+  443 and forwards to it. `SECURE_SSL_REDIRECT=True` does **not** create an
+  HTTPS endpoint; without a proxy the app redirects to a port that is not
+  listening. Set `SECURE_PROXY_SSL_HEADER=HTTP_X_FORWARDED_PROTO,https` so Django
+  trusts the proxy's protocol header (leave it unset for direct TLS).
+- **Health:** `/health/` is exempt from `SECURE_SSL_REDIRECT` so the container
+  healthcheck can probe plain HTTP on `127.0.0.1:8000`.
+- **Static files:** WhiteNoise serves `/static/` from the web container.
+- The Windows LAN/SQLite path is separate; see `LAN_DEPLOYMENT.md`.
+
 ## CI/CD Pipeline
 
 GitHub Actions workflows live in `.github/workflows/`.
@@ -135,6 +159,8 @@ python -c "from django.core.management.utils import get_random_secret_key; print
 - Create a PostgreSQL database and user
 - Set `DATABASE_URL` in `.env`
 - Example: `postgres://bust_user:strong_password@db.example.com:5432/bustbase`
+- With Compose, also set `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD`
+  to the same values; the db container uses them to initialise and health-check.
 
 ### Paystack
 1. Sign up at https://paystack.com
@@ -166,34 +192,39 @@ python -c "from django.core.management.utils import get_random_secret_key; print
 ## Deployment Checklist
 
 1. Copy `.env.production.example` to `.env` on your production server
-2. Generate a real `SECRET_KEY` and set it in `.env`
+2. Generate a real `SECRET_KEY` and set it in `.env` (placeholders are refused)
 3. Set `DEBUG=False` in `.env`
-4. Configure `ALLOWED_HOSTS` with your real domain(s)
-5. Set `DATABASE_URL` to your production PostgreSQL database
-6. Add Paystack live keys (`sk_live_*`, `pk_live_*`)
-7. Add Brevo API key from https://app.brevo.com/settings/keys/api-key
-8. Configure `DEFAULT_FROM_EMAIL` with your verified domain
-9. Confirm `SECURE_SSL_REDIRECT=True` and HSTS settings
-10. For S3 media: set `USE_S3=True` and AWS credentials
-11. For error monitoring: set `SENTRY_DSN`
-12. Run migrations: `python manage.py migrate --noinput`
-13. Collect static files: `python manage.py collectstatic --noinput`
-14. Start `db`, `redis`, `web`, and `worker` services
-15. Verify `/health/` endpoint returns `{"status": "ok"}`
-16. Check worker queue: `python manage.py qcluster` is running
+4. Configure `ALLOWED_HOSTS` with your real domain(s) (`*` and localhost-only are refused)
+5. Set `CSRF_TRUSTED_ORIGINS` to the same domains, with scheme (`https://…`)
+6. Set `DATABASE_URL`, plus matching `POSTGRES_DB`/`POSTGRES_USER`/`POSTGRES_PASSWORD` for Compose
+7. Add Paystack live keys (`sk_live_*`, `pk_live_*`)
+8. Add Brevo API key from https://app.brevo.com/settings/keys/api-key
+9. Configure `DEFAULT_FROM_EMAIL` with your verified domain
+10. Confirm `SECURE_SSL_REDIRECT=True` and HSTS settings
+11. Terminate TLS in front of the app and set
+    `SECURE_PROXY_SSL_HEADER=HTTP_X_FORWARDED_PROTO,https` when a proxy is used
+12. For S3 media: set `USE_S3=True` and AWS credentials (objects stay private;
+    URLs are signed unless `AWS_QUERYSTRING_AUTH=False`)
+13. For error monitoring: set `SENTRY_DSN`
+14. Run migrations: `python manage.py migrate --noinput`
+15. Collect static files: `python manage.py collectstatic --noinput`
+16. Start `db`, `redis`, `web`, and `worker` services
+17. Verify `/health/` endpoint returns `{"status": "ok"}`
+18. Check worker queue: `python manage.py qcluster` is running
 
 ---
 
 ## Rollback
 
-```powershell
-# Rollback to previous image
-docker compose up -d --force-recreate web worker
-
-# Or specify a previous tag
-docker compose up -d --force-recreate web worker
-# then update image tag in docker-compose.yml
-```
+1. Find the last good image tag in the registry (commit SHA tags are immutable).
+2. Set that tag in `docker-compose.yml` (or `docker compose pull` the tag).
+3. Recreate both services:
+   ```powershell
+   docker compose up -d --force-recreate web worker
+   ```
+4. Verify `/health/` and the worker log.
+5. If the failed release included migrations, restore the pre-release database
+   backup (see **Database Restore**) before rolling the image back.
 
 ## Caching
 
@@ -206,6 +237,9 @@ docker compose up -d --force-recreate web worker
 
 - Set `USE_S3=True` and configure `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_STORAGE_BUCKET_NAME`, `AWS_S3_REGION_NAME`
 - Media files upload to `<bucket>.s3.amazonaws.com/media/`
+- Objects are private by default (`AWS_DEFAULT_ACL=None`) and served through
+  expiring signed URLs (`AWS_QUERYSTRING_AUTH=True`). Set
+  `AWS_QUERYSTRING_AUTH=False` only for a deliberately public bucket.
 - Static files remain on WhiteNoise / local storage
 - Local fallback: `USE_S3=False` uses filesystem storage at `MEDIA_ROOT`
 

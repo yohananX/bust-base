@@ -5,7 +5,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "ghss_user", "-d", "ghss_db"]
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -16,7 +16,10 @@ services:
     build: .
     env_file: .env
     ports:
-      - "8000:8000"
+      # Bind to the host loopback: a TLS-terminating reverse proxy (Caddy,
+      # nginx, or a cloud load balancer) must publish 443 in front of it.
+      # Publishing 0.0.0.0:8000 would expose plain HTTP directly.
+      - "127.0.0.1:8000:8000"
     volumes:
       # Named volumes preserve the image's appuser ownership (Docker copy-up).
       # Do NOT bind-mount host paths here — that wipes the build-time
@@ -41,6 +44,10 @@ services:
     build: .
     command: python manage.py qcluster
     env_file: .env
+    environment:
+      # The web service owns migrations and collectstatic for the deployment.
+      SKIP_MIGRATE: "1"
+      SKIP_COLLECTSTATIC: "1"
     volumes:
       - media_data:/app/media
     depends_on:
