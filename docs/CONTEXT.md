@@ -137,7 +137,12 @@ EMAIL/SMS are audit records, IN_APP rows power the bell.
 - **Test**: `lessons/tests.py` (22 tests: model, admin CRUD, enrollment, payment,
   CSV, teacher scoping). Run `python manage.py test lessons`.
 
-## Fee Payment Redesign — Apply Payment Screen (in progress)
+## Fee Payment Redesign — Apply Payment Screen (historical)
+
+> **Status: Historical section (2026-09-02).** Much of this redesign has since
+> been implemented through `FeePrice` / `FeePriceOverride` and the unified
+> payment status flow. Verify current behaviour against the code; this section is
+> retained as decision history.
 
 ### Problem
 The "Apply Payment to" panel in the admin's `StudentRecordPaymentView` (and the
@@ -227,7 +232,7 @@ RETURNING distinction is invisible to the admin.
   When a Registration Form line is recorded as paid, set
   `student.registration_paid_term = invoice.term`.
 - **`FeeCategory`**: delete all "X School Fees" categories (one per class) via
-  data migration. Update `seed_fee_structure.py` to no longer create them.
+  data migration. Update `fees/management/commands/seed_fee_structure.py` to no longer create them.
 - **No change to `FeePrice` model.**
 
 ### Files affected
@@ -238,10 +243,10 @@ RETURNING distinction is invisible to the admin.
 | `fees/views.py` (`student_line_items_api`) | NEW/RETURNING aware; emit list with `disabled`, `default_checked`, `hidden` flags; include Total pseudo-row for NEW |
 | `fees/templates/fees/partials/student_line_items_breakdown.html` | render New/Returning toggle, Total pseudo-checkbox, hide/grey logic |
 | `fees/checkout.py` | align checkout with NEW/RETURNING classification for parent/student flows |
-| `school_admin/views/fees.py` (`StudentRecordPaymentView`) | after recording a Registration Form payment, set `student.registration_paid_term` and flip `student_type` to RETURNING |
+| `school_admin/views/invoices.py` (`StudentRecordPaymentView`) | after recording a Registration Form payment, set `student.registration_paid_term` and flip `student_type` to RETURNING |
 | `fees/generation.py` | collapse duplicate School Fees during resolve (or via `FeePrice.objects.exclude(category__name__endswith='School Fees')` filter) |
 | `fees/management/commands/seed_fee_structure.py` | remove "X School Fees" rows; keep Tuition per-class |
-| `fees/migrations/00XX_*.py` | `registration_paid_term` column; data migration to delete School Fees categories and orphan FeePrice rows |
+| a new `fees` migration | `registration_paid_term` column; data migration to delete School Fees categories and orphan FeePrice rows |
 | `fees/test_payment_recording.py` | add tests: NEW shows 7 + Total; RETURNING shows Tuition + Uniforms; Total unchecking unchecks children; disabled already-paid items |
 
 ### Out of scope (this iteration)

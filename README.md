@@ -1,29 +1,38 @@
-# Grace House School Management Platform
+# BUST-BASE School Management Platform
 
-Multi-tenant school management platform for Grace House International School —
-admin, teacher, parent, and student portals covering academics, fees (Paystack),
-payroll, finance, inventory, extra lessons, and CSV data import.
+BUST-BASE is a multi-tenant school management platform. Its current deployment
+is **Grace House International School**; the product name and the tenant name are
+not interchangeable.
 
-Django 6 · Python 3.12 · SQLite (dev) / Postgres (prod) · HTMX + Tailwind ·
-Django-Q2 (async tasks) · Paystack (payments) · Chart.js (parent dashboard).
+BUST-BASE provides admin, teacher, parent, and student portals covering
+academics, fees (Paystack), payroll, finance, inventory, extra lessons, and CSV
+data import.
+
+Django 6.1 · Python 3.12 · SQLite (dev) / PostgreSQL (prod) · HTMX + Tailwind ·
+Paystack (payments) · Chart.js (parent dashboard).
 
 ## Quickstart (local dev)
 
 ```powershell
 python -m venv venv; .\venv\Scripts\Activate
 pip install -r requirements.txt
-Copy-Item .env.example .env   # then set SECRET_KEY, DEBUG=True
+Copy-Item .env.example .env   # set SECRET_KEY, DEBUG=True, and
+                             # DATABASE_URL=sqlite:///db.sqlite3 for local dev
 python manage.py migrate
 python manage.py createsuperuser
 python manage.py runserver
 ```
 
-Optional demo data: `seed_data/populate.py`, `seed_data/curriculum.py`
-(see `docs/FEE_REDESIGN_PLAN.md` for the fee-pricing seed).
+Optional demo data: `python manage.py seed_demo_school` (or the scripts under
+`seed_data/`).
 
-Docker (prod-like): `docker compose up --build` — Postgres + Redis + web
-(gunicorn/waitress) + Django-Q2 worker. Copy `.env.production.example` to
-`.env` first.
+Docker (prod-like): `docker compose up --build` — PostgreSQL + Redis + web
+(Uvicorn ASGI) + Django-Q2 worker. Copy `.env.production.example` to `.env`
+first.
+
+The Django-Q2 worker is configured, but there are currently no `async_task` call
+sites; notification delivery is synchronous. Do not describe queued work as part
+of the active runtime until tasks are actually enqueued.
 
 ## Architecture in 60 seconds
 
@@ -43,8 +52,9 @@ see `tests/test_tenancy.py`.
 | `school_admin` | Admin portal (students, fees, results, settings) |
 | `payroll` / `finance` / `inventory` / `lessons` / `data_import` | Payslips, expenditures, stock, extra lessons, CSV import |
 
-**Fee pricing.** `FeePrice` is canonical (legacy `FeeStructure` is a
-deprecated read-only shim). Scopes nest `SCHOOL_WIDE` → `LEVEL` → `CLASS`,
+**Fee pricing.** `FeePrice` is canonical. The legacy `FeeStructure` model has been
+removed; `effective_fee_structures()` is only a compatibility helper that
+resolves `FeePrice` rows. Scopes nest `SCHOOL_WIDE` → `LEVEL` → `CLASS`,
 most-specific wins; `fees.pricing.resolve_prices(school, class, term)` is the
 only resolver, with `FeePriceOverride` handling scholarships/discounts.
 
@@ -56,7 +66,8 @@ only resolver, with `FeePriceOverride` handling scholarships/discounts.
 
 **Notifications.** `notify(recipient, channel, subject, message, reference)` —
 one durable row per recipient; `IN_APP` rows power the bell (toast if online).
-EMAIL/SMS are synchronous audit records. `notify_admins` is for action
+EMAIL/SMS are delivered synchronously and recorded as audit rows; failures are
+stored as FAILED rather than raised. `notify_admins` is for action
 items/exceptions only, never routine confirmations. References
 (`payment-confirm:{id}`, `term-results:{id}`…) dedup retried webhooks.
 
@@ -66,7 +77,7 @@ items/exceptions only, never routine confirmations. References
 ## Testing
 
 ```powershell
-python manage.py test            # full suite (~190 tests)
+python manage.py test            # full suite
 python manage.py test fees       # one app
 ```
 
@@ -76,19 +87,17 @@ tests live in `tests/test_tenancy.py` — keep them green.
 
 ## Docs
 
-All documentation lives in `docs/`:
+All permanent documentation lives in `docs/`, indexed by `docs/README.md`:
 
 | File | What |
 |---|---|
-| `docs/AUDIT_STATUS.md` | Current-state audit (replaces obsolete `CODEBASE_AUDIT.md`) |
-| `docs/CONTEXT.md` | Domain glossary, notification rules, fee-redesign decisions |
-| `docs/DEPLOYMENT.md` | CI/CD, backups, production runbook |
-| `docs/FEE_REDESIGN_PLAN.md` | Fee pricing redesign implementation plan |
-| `docs/INVENTORY_USER_GUIDE.md` | Inventory workflows |
-| `docs/LAN_DEPLOYMENT.md` | Windows LAN deployment (Caddy + Waitress) |
-
-Contributor patterns remain at root:
-| `AGENTS.md` | Contributor patterns (scoping, roles, money, templates) |
+| `docs/README.md` | Documentation index |
+| `docs/CONTEXT.md` | Domain glossary, tenancy, notification and lessons context |
+| `docs/DEPLOYMENT.md` | Docker/PostgreSQL production runbook |
+| `docs/LAN_DEPLOYMENT.md` | Windows LAN/SQLite deployment (`DEBUG=True` is LAN-only) |
+| `docs/CSV_IMPORT.md` | CSV templates, preview/confirm, and import recovery |
+| `docs/ASSIGNMENT_WORKSPACE.md` | Administrator and teacher assignment workspace |
+| `AGENTS.md` | Contributor and agent rules |
 
 ## Security notes
 

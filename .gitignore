@@ -18,8 +18,13 @@ wheels/
 
 # Virtual environment
 venv/
-.env
 .venv
+
+# Environment files (never commit; keep the two examples)
+.env
+.env.*
+!.env.example
+!.env.production.example
 
 # Django
 *.sqlite3
@@ -42,16 +47,13 @@ Thumbs.db
 coverage/
 htmlcov/
 
-# Pytest
+# Pytest / Ruff
 .pytest_cache/
 .cache/
+.ruff_cache/
 
 # Mypy
 .mypy_cache/
-
-# Docker / env
-.env
-staticfiles/
 
 # Database backups (local artifacts, never commit)
 backups/
@@ -65,6 +67,14 @@ scripts/*.log
 .kilo/
 .spec/
 kilo.json
+graphify-out/
 
 # Loose office exports at repo root
 *.docx
+
+# Local development artifacts (ad-hoc test logs, DB dumps, media archives)
+/test_out*.txt
+/test_output*.txt
+/baseline_*.txt
+/*.sql
+/*.tar.gz

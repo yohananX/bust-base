@@ -13,10 +13,11 @@ application behaviour.
 | `synthetic_fixtures.py` | Deterministic synthetic SQLite database and expected-finding manifest. |
 | `run_dialect_matrix.py` | Executes the catalogue read-only against synthetic SQLite and, optionally, synthetic PostgreSQL. |
 | `evidence.py` | Builds redacted evidence records/packs with hashes. |
-| `render_query_spec.py` | Regenerates `docs/audit/QUERY_SPEC.md` from the catalogue. |
+| `render_query_spec.py` | Regenerates the query specification from the catalogue. |
 | `tests/test_phase0_harness.py` | 25 regression tests using synthetic SQLite only. |
 
-Documentation lives in `docs/audit/`.
+This harness is retained for the independent audit suite. It is not part of the
+application documentation set.
 
 ## Quick start
 
