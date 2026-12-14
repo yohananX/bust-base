@@ -1,24 +1,36 @@
 # Production Runbook
 
+## Deployment topology
+
+- **Web:** the Docker image runs `uvicorn school.asgi:application` on port 8000
+  (see `Dockerfile`). `entrypoint.sh` waits for PostgreSQL, runs
+  `migrate --noinput`, collects static files, then starts the web process.
+- **Database:** `docker-compose.yml` runs PostgreSQL 16.
+- **Cache:** Redis 7, bound to `127.0.0.1:6379` in Compose.
+- **Worker:** Compose includes a `worker` service running
+  `python manage.py qcluster`. No `async_task` call sites currently exist;
+  notification delivery is synchronous. Treat the worker as configured but idle.
+- **Static files:** WhiteNoise serves `/static/` from the web container.
+- The Windows LAN/SQLite path is separate; see `LAN_DEPLOYMENT.md`.
+
 ## CI/CD Pipeline
 
 GitHub Actions workflows live in `.github/workflows/`.
 
-### CI (`ci.yml`)
-- Triggers: push to `main`/`develop`, pull requests to `main`/`develop`
+### CI (`.github/workflows/test.yml`)
+- Triggers: push to `main`/`master`, every pull request
 - Jobs:
-  - **lint**: runs `ruff check .`
-  - **test**: spins up PostgreSQL service, installs deps, runs `python manage.py test --settings=school.test_settings`
-- Artifacts: coverage report uploaded as `coverage-report`
+  - **test**: spins up PostgreSQL, installs deps, runs migrations, then `python manage.py test --verbosity=2`
+  - **audit**: runs `pip-audit -r requirements.txt`
+  - **lint**: runs `python manage.py check` and `py_compile` across Python files
 
-### Deploy (`deploy.yml`)
+### Deploy (`.github/workflows/deploy.yml`)
 - Triggers: push to `main`, manual `workflow_dispatch`
 - Builds Docker image and pushes to GitHub Container Registry (`ghcr.io`)
 - Image tags: `<commit-sha>` and `latest`
 
 ### Required GitHub Secrets
-- None for public repos (uses `GITHUB_TOKEN`)
-- For private registries: add `CR_PAT` or configure registry credentials
+- `GHCR_PAT`: token with `write:packages` for pushing to `ghcr.io`
 
 ---
 
@@ -28,7 +40,7 @@ GitHub Actions workflows live in `.github/workflows/`.
 
 ```powershell
 # SQLite (local/dev)
-python manage.py backup_database --settings=school.test_settings
+python manage.py backup_database
 
 # PostgreSQL (production)
 $env:DATABASE_URL='postgres://user:pass@host:5432/dbname'
@@ -98,7 +110,7 @@ python manage.py restore_database backup_20260101_020000.sql --confirm
    ```powershell
    python manage.py collectstatic --noinput
    ```
-3. Restart `web` and `worker` services:
+3. Restart the `web` service (and `worker` if it is running):
    ```powershell
    docker compose up -d --force-recreate web worker
    ```
@@ -178,9 +190,11 @@ python -c "from django.core.management.utils import get_random_secret_key; print
 11. For error monitoring: set `SENTRY_DSN`
 12. Run migrations: `python manage.py migrate --noinput`
 13. Collect static files: `python manage.py collectstatic --noinput`
-14. Start `db`, `redis`, `web`, and `worker` services
+14. Start `db`, `redis`, and `web` services. The `worker` service is optional
+    until async tasks are added.
 15. Verify `/health/` endpoint returns `{"status": "ok"}`
-16. Check worker queue: `python manage.py qcluster` is running
+16. If the worker is running, confirm `python manage.py qcluster` is healthy;
+    it currently has no async work to process.
 
 ---
 
@@ -222,5 +236,6 @@ docker compose up -d --force-recreate web worker
 
 - Logs: structured JSON to stdout, captured by Docker/Kubernetes
 - Health: `/health/` endpoint checks DB connectivity
-- Queue: monitor Django-Q2 `queue_limit=50` saturation
+- Queue: Django-Q2 is configured with `queue_limit=50`, but no async tasks are
+  currently enqueued; notifications are synchronous.
 - Payments: webhook logs in `fees_webhooklog` table

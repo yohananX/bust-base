@@ -1,4 +1,4 @@
-# LAN Deployment Guide — Grace House School System
+# LAN Deployment Guide — BUST-BASE at Grace House
 
 Goal: the portal is reachable from any phone/laptop/tablet on the school Wi-Fi as
 `http://portal.ghis.sch` (no port).
@@ -16,15 +16,17 @@ device browser  →  http://portal.ghis.sch  →  Caddy :80  →  Waitress 127.0
   multi-tenant and routes by role *after login* (`PostLoginRedirectView`): ADMIN →
   `/admin/`, TEACHER → `/teacher/`, STUDENT → `/student/`, PARENT → `/parent/`.
   Everyone logs in at the same URL and lands in their own portal.
-- Plain HTTP on purpose: it's a private LAN. Keep `DEBUG=True` in `.env` — the
-  production guard in `school/settings.py` refuses plain-HTTP boots otherwise.
+- Plain HTTP on purpose: it's a private LAN. **Keep `DEBUG=True` only in this
+  LAN deployment** — the production guard in `school/settings.py` refuses
+  plain-HTTP boots otherwise. Never use this configuration on an
+  internet-facing host.
 
 ## What is already prepared (committed to the repo)
 
 | File | Purpose |
 |---|---|
 | `Caddyfile` | Reverse proxy: `http://portal.ghis.sch` + LAN IP → `127.0.0.1:8000` |
-| `scripts/start_lan.bat` | Starts Django-Q2 `qcluster` + Waitress on `0.0.0.0:8000` |
+| `scripts/start_lan.bat` | Starts the Django-Q2 `qcluster` worker (configured, currently no async tasks) + Waitress on `0.0.0.0:8000` |
 | `scripts/open_firewall.bat` | Admin script: opens TCP 80 and TCP/UDP 53; the app port stays local |
 | `.env` | `ALLOWED_HOSTS` + `CSRF_TRUSTED_ORIGINS` already include `portal.ghis.sch` and `192.168.0.50` |
 | `requirements.txt` | `waitress` retained for the Windows LAN deployment; production Docker uses Uvicorn |
@@ -68,7 +70,8 @@ device browser  →  http://portal.ghis.sch  →  Caddy :80  →  Waitress 127.0
      ```
 
 6. **Start the app** — double-click `scripts\start_lan.bat` (keep the window open).
-   Two processes: `qcluster` (notifications/bell) and Waitress on `127.0.0.1:8000`.
+   Two processes: `qcluster` (configured but idle; notifications are
+   synchronous) and Waitress on `127.0.0.1:8000`.
 
 ## Part B — testing (from any device)
 
