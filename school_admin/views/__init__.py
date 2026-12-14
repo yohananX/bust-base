@@ -40,6 +40,7 @@ from .academics import (
     TeacherAssignmentListView,
     AssignmentDeleteView,
     AssignmentAddView,
+    AssignmentClearView,
     AssignmentSubjectsPartialView,
     ScoreAdminView,
 )

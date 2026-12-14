@@ -1,0 +1,137 @@
+<section id="teacher-workspace" class="assignment-workspace assignment-panel assignment-teacher-workspace"
+         aria-labelledby="teacher-workspace-heading" hx-target="#teacher-workspace" hx-swap="outerHTML"
+         hx-sync="#teacher-workspace:drop" hx-history="false" hx-history-elt
+         hx-disabled-elt="#teacher-workspace button[type='submit']" data-assignment-workspace>
+  <div class="assignment-panel-heading">
+    <h2 id="teacher-workspace-heading" tabindex="-1" data-workspace-heading>{% if selected_teacher %}{{ selected_teacher.get_full_name|default:selected_teacher.username }}{% else %}Choose a teacher{% endif %}</h2>
+    {% if selected_teacher %}
+    <p>{{ teacher_assignment_count }} assignment{{ teacher_assignment_count|pluralize }} across {{ teacher_class_count }} class offering{{ teacher_class_count|pluralize }} · all sessions</p>
+    {% endif %}
+    <span class="htmx-indicator assignment-help" role="status">Updating assignments…</span>
+  </div>
+  <div class="assignment-errors" role="alert" tabindex="-1" data-assignment-error hidden></div>
+  {% if assignment_form.errors %}
+  <div class="assignment-errors" role="alert" tabindex="-1" data-form-errors>
+    <h3>Assignments were not changed</h3>
+    <ul>{% for field in assignment_form %}{% for error in field.errors %}<li>{{ field.label }}: {{ error }}</li>{% endfor %}{% endfor %}{% for error in assignment_form.non_field_errors %}<li>{{ error }}</li>{% endfor %}</ul>
+    <a href="{% url 'school_admin:assignment_list' %}" class="assignment-text-link">Return to teacher assignments</a>
+  </div>
+  {% endif %}
+  {% if selected_teacher %}
+  <div class="assignment-class-picker">
+    <form method="get" action="{% url 'school_admin:assignment_list' %}" hx-get="{% url 'school_admin:assignment_list' %}" hx-push-url="true">
+      <input type="hidden" name="teacher_id" value="{{ selected_teacher.pk }}">
+      {% if teacher_q %}<input type="hidden" name="teacher_q" value="{{ teacher_q }}">{% endif %}
+      <div class="assignment-picker-field">
+        <label for="assign-offering">Class &amp; academic session</label>
+        <select name="offering_id" id="assign-offering" required>
+          <option value="">Select a class and session</option>
+          {% for offering in offerings %}<option value="{{ offering.pk }}" {% if offering.pk == selected_offering.pk %}selected{% endif %}>{{ offering.school_class.name }} — {{ offering.academic_session.name }}</option>{% endfor %}
+        </select>
+      </div>
+      <button type="submit" class="assignment-button assignment-button-secondary">Open class</button>
+    </form>
+  </div>
+  {% if selected_offering %}
+  <div class="assignment-class-body">
+    <div class="assignment-class-heading">
+      <div>
+        <h3>{{ selected_offering.school_class.name }}</h3>
+        <p>{{ selected_offering.academic_session.name }}</p>
+      </div>
+      <a href="{{ overview_url }}" hx-get="{{ overview_url }}" hx-push-url="true" class="assignment-text-link">All assigned classes</a>
+    </div>
+    <p id="class-assignment-status" class="assignment-class-status" role="status" aria-live="polite"><strong>{{ assigned_count }} of {{ configured_count }}</strong> configured subjects assigned{% if available_count %} · {{ available_count }} available{% endif %}</p>
+    <div class="assignment-bulk-actions">
+      <form method="post" action="{% url 'school_admin:assignment_add' %}" hx-post="{% url 'school_admin:assignment_add' %}">
+        {% csrf_token %}
+        <input type="hidden" name="teacher_id" value="{{ selected_teacher.pk }}">
+        <input type="hidden" name="offering_id" value="{{ selected_offering.pk }}">
+        <input type="hidden" name="teacher_q" value="{{ teacher_q }}">
+        <input type="hidden" name="action" value="assign_all">
+        <button type="submit" class="assignment-button assignment-button-primary" {% if not available_count %}disabled{% endif %}>
+          <i data-lucide="plus" aria-hidden="true"></i>Assign all subjects
+        </button>
+      </form>
+      {% if assigned_count %}
+      <details class="assignment-clear" id="clear-class-confirmation">
+        <summary class="assignment-button assignment-button-danger"><i data-lucide="trash-2" aria-hidden="true"></i>Remove all</summary>
+        <div class="assignment-confirmation">
+          <h4>Remove {{ assigned_count }} assignment{{ assigned_count|pluralize }}?</h4>
+          <p>Remove <strong>{{ selected_teacher.get_full_name|default:selected_teacher.username }}</strong> · <strong>{{ selected_offering.school_class.name }}</strong> · <strong>{{ selected_offering.academic_session.name }}</strong>. Subjects and scores stay.</p>
+          <form method="post" action="{% url 'school_admin:assignment_clear' %}" hx-post="{% url 'school_admin:assignment_clear' %}" class="assignment-confirmation-actions">
+            {% csrf_token %}
+            <input type="hidden" name="teacher_id" value="{{ selected_teacher.pk }}">
+            <input type="hidden" name="offering_id" value="{{ selected_offering.pk }}">
+            <input type="hidden" name="teacher_q" value="{{ teacher_q }}">
+            <button type="button" class="assignment-button assignment-button-secondary" data-close-details data-js-only hidden>Cancel</button>
+            <button type="submit" name="confirm" value="yes" class="assignment-button assignment-button-danger-solid">Confirm remove all</button>
+          </form>
+        </div>
+      </details>
+      {% endif %}
+    </div>
+    {% if not configured_count %}
+    <div class="assignment-empty">
+      <h4>No subjects configured</h4>
+      <p>Configure subjects for this class and session before assigning a teacher.</p>
+      <a href="{% url 'school_admin:class_list' %}" class="assignment-text-link">Go to Classes</a>
+    </div>
+    {% else %}
+    {% if available_count %}
+    <details class="assignment-subject-picker" {% if assignment_form.errors %}open{% endif %}>
+      <summary>Choose individual subjects <span class="assignment-help">({{ available_count }} available)</span></summary>
+      <form method="post" action="{% url 'school_admin:assignment_add' %}" hx-post="{% url 'school_admin:assignment_add' %}" id="add-assignment-form">
+        {% csrf_token %}
+        <input type="hidden" name="teacher_id" value="{{ selected_teacher.pk }}">
+        <input type="hidden" name="offering_id" value="{{ selected_offering.pk }}">
+        <input type="hidden" name="teacher_q" value="{{ teacher_q }}">
+        <input type="hidden" name="action" value="assign_selected">
+        <fieldset>
+          <legend class="assignment-help">Select the subjects this teacher will teach.</legend>
+          {% include 'school_admin/_subject_pills.html' %}
+        </fieldset>
+        <div class="assignment-selection-actions">
+          <button type="submit" class="assignment-button assignment-button-secondary">Assign selected</button>
+          <span class="assignment-help" aria-live="polite" data-selection-count></span>
+        </div>
+      </form>
+    </details>
+    {% endif %}
+    <h4 class="assignment-list-heading">Assigned subjects</h4>
+    <div id="assignment-rows">{% include 'school_admin/_assignment_rows.html' %}</div>
+    {% endif %}
+  </div>
+  {% else %}
+  <div class="assignment-panel-heading assignment-overview-heading">
+    <h3>Assigned classes</h3>
+    <p>Open a class below, or select a class and session above to add assignments.</p>
+  </div>
+  <ul class="assignment-admin-class-index">
+    {% for row in class_page %}
+    <li><a href="{{ row.url }}" hx-get="{{ row.url }}" hx-push-url="true">
+      <span><strong>{{ row.offering.school_class.name }}</strong><span class="assignment-help">{{ row.offering.academic_session.name }}</span></span>
+      <span class="assignment-help">{{ row.assigned }}/{{ row.total }} subjects <i data-lucide="chevron-right" aria-hidden="true"></i></span>
+    </a></li>
+    {% empty %}
+    <li class="assignment-empty"><h4>No assigned classes yet</h4><p>Choose a class and session above, then use Assign all subjects.</p></li>
+    {% endfor %}
+  </ul>
+  {% if class_page.has_other_pages %}
+  <nav class="assignment-pagination" aria-label="Assigned class pages">
+    {% if class_previous_url %}<a href="{{ class_previous_url }}" hx-get="{{ class_previous_url }}" hx-push-url="true" class="assignment-button assignment-button-secondary">Previous</a>{% endif %}
+    <span>Page {{ class_page.number }} of {{ class_page.paginator.num_pages }}</span>
+    {% if class_next_url %}<a href="{{ class_next_url }}" hx-get="{{ class_next_url }}" hx-push-url="true" class="assignment-button assignment-button-secondary">Next</a>{% endif %}
+  </nav>
+  {% endif %}
+  {% endif %}
+  {% else %}
+  <div class="assignment-empty assignment-empty-selection">
+    <p>Select a teacher to manage their class assignments.</p>
+    <p>Bulk actions apply only to that teacher in the class and session you select.</p>
+  </div>
+  {% endif %}
+</section>
+{% if update_teacher_count %}
+<span id="teacher-count-{{ selected_teacher.pk }}" class="assignment-count" aria-label="{{ teacher_assignment_count }} assignments" hx-swap-oob="outerHTML">{{ teacher_assignment_count }}</span>
+{% endif %}

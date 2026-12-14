@@ -1197,26 +1197,26 @@ class TeacherDashboardSmokeTests(BaseTest):
         resp = self.client.get("/teacher/")
 
         self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, "Pending scoring")
-        self.assertContains(resp, "still need")
-        self.assertContains(resp, "Incomplete")
+        self.assertContains(resp, "Needs scoring")
+        self.assertContains(resp, "0 of 1 scored")
+        self.assertContains(resp, "Open class")
         self.assertNotContains(resp, "All assignments fully graded")
 
     def test_dashboard_shows_term_aware_kpis(self):
-        """Dashboard is task-first: term status + one earned number, no nav trivia."""
+        """Dashboard is task-first: term status + earned numbers, no nav trivia."""
         self.client.force_login(self.teacher_user)
         resp = self.client.get("/teacher/")
 
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, "First Term")
         self.assertContains(resp, "Results not published")
-        self.assertContains(resp, "0/1 scored")
+        self.assertContains(resp, "0 of 1 scored")
         self.assertNotContains(resp, "My Subjects")
         self.assertNotContains(resp, "My Classes")
         self.assertNotContains(resp, "Scores Entered")
 
     def test_dashboard_shows_all_complete_state(self):
-        """An assignment fully graded shows a complete state (toast, no banner)."""
+        """An assignment fully graded clears the queue and toasts once."""
         Score.objects.create(
             school=self.school,
             student=self.student_profile,
@@ -1232,11 +1232,10 @@ class TeacherDashboardSmokeTests(BaseTest):
         resp = self.client.get("/teacher/")
 
         self.assertEqual(resp.status_code, 200)
-        # No pending-work banner when everything is complete
-        self.assertNotContains(resp, "Pending scoring")
-        self.assertNotContains(resp, "still need")
-        # The green confirmation is a one-time toast, not a static banner:
-        # it renders as a Django message the first time only.
+        # No pending-work rows when everything is complete
+        self.assertNotContains(resp, "Needs scoring")
+        self.assertContains(resp, "Nothing is waiting on you")
+        # The green confirmation is a one-time toast, not a static banner.
         self.assertContains(resp, "All assignments fully graded")
 
     def test_dashboard_all_complete_toast_is_one_time(self):
@@ -1260,12 +1259,12 @@ class TeacherDashboardSmokeTests(BaseTest):
         self.assertNotContains(second, "All assignments fully graded")
 
     def test_dashboard_shows_progress_fraction(self):
-        """Progress panel reports scored/total students for each assignment."""
+        """The scoring queue reports scored/total students for each assignment."""
         self.client.force_login(self.teacher_user)
         resp = self.client.get("/teacher/")
 
         self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, "0/1 scored")
+        self.assertContains(resp, "0 of 1 scored")
 
 
 class TeacherScoreGridOrderingTests(BaseTest):
@@ -1336,9 +1335,7 @@ class TeacherScoreGridOrderingTests(BaseTest):
         )
 
         self.client.force_login(self.teacher_user)
-        response = self.client.get(
-            reverse("score_grid", args=[self.assignment.pk])
-        )
+        response = self.client.get(reverse("score_grid", args=[self.assignment.pk]))
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(

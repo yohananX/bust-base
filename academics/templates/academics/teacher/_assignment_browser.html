@@ -1,0 +1,101 @@
+<section id="teacher-assignment-browser" class="assignment-workspace assignment-browser" data-assignment-workspace
+         hx-target="#teacher-assignment-browser" hx-swap="outerHTML" hx-sync="#teacher-assignment-browser:replace"
+         hx-history="false" hx-history-elt>
+  {% if assignments %}
+  <div class="assignment-workload-status">
+    <div>
+      {% if incomplete_assignments %}<h3>Pending scoring</h3><p>{{ incomplete_assignments }} assignment{{ incomplete_assignments|pluralize }} still need{{ incomplete_assignments|pluralize:"s," }} attention</p>
+      {% elif all_complete %}<h3 class="assignment-success-text">Scoring complete</h3><p>Every assigned subject is fully graded for the current term.</p>
+      {% else %}<h3>Enrolments needed</h3><p>{{ no_students_count }} assignment{{ no_students_count|pluralize }} have no students. Contact the school admin about enrolments.</p>{% endif %}
+    </div>
+    {% if incomplete_assignments %}<a href="{{ browser_url }}?status=pending" hx-get="{{ browser_url }}?status=pending" hx-push-url="true" class="assignment-text-link">Show incomplete</a>{% endif %}
+  </div>
+  <dl class="assignment-summary-grid" aria-label="Current workload summary">
+    <div><dt>Classes</dt><dd>{{ class_count }}</dd></div>
+    <div><dt>Subjects</dt><dd>{{ subject_count }}</dd></div>
+    <div><dt>Needs scoring</dt><dd>{{ incomplete_assignments }}</dd></div>
+  </dl>
+  {% endif %}
+  <div class="assignment-panel">
+    <form method="get" action="{{ browser_url }}" hx-get="{{ browser_url }}" hx-push-url="true"
+          hx-trigger="submit, change from:select" class="assignment-filter-form" aria-label="Find a teaching assignment">
+      <div class="assignment-search-field">
+        <label for="assignment-search">Search assignments</label>
+        <input type="search" id="assignment-search" name="q" value="{{ filter_form.q.value|default:'' }}" maxlength="120"
+               autocomplete="off" spellcheck="false" placeholder="e.g. Mathematics or JSS1…" aria-describedby="assignment-search-help">
+      </div>
+      <div>
+        <label for="assignment-class">Class</label>
+        <select id="assignment-class" name="class_id">
+          <option value="">All classes</option>
+          {% for school_class in class_choices %}<option value="{{ school_class.pk }}" {% if filter_class == school_class.pk %}selected{% endif %}>{{ school_class.name }}</option>{% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="assignment-status">Scoring status</label>
+        <select id="assignment-status" name="status">
+          <option value="">All statuses</option>
+          <option value="pending" {% if filter_status == 'pending' %}selected{% endif %}>Incomplete</option>
+          <option value="complete" {% if filter_status == 'complete' %}selected{% endif %}>Fully scored</option>
+          <option value="no_students" {% if filter_status == 'no_students' %}selected{% endif %}>No students</option>
+        </select>
+      </div>
+      <button type="submit" class="assignment-button assignment-button-primary">Search</button>
+      <p id="assignment-search-help" class="assignment-filter-help">Search by subject, subject code, class, or a combination.</p>
+    </form>
+    <div class="assignment-errors" role="alert" tabindex="-1" data-assignment-error hidden></div>
+    {% if filter_form.errors %}
+    <div class="assignment-errors" role="alert" tabindex="-1" data-form-errors>
+      <h3>Check your filters</h3>
+      <ul>{% for field in filter_form %}{% for error in field.errors %}<li>{{ field.label }}: {{ error }}</li>{% endfor %}{% endfor %}</ul>
+      <a href="{{ browser_url }}" hx-get="{{ browser_url }}" hx-push-url="true" class="assignment-text-link">Clear filters</a>
+    </div>
+    {% endif %}
+    
+    {% if not current_term %}
+    <div class="assignment-empty"><h4>No active term</h4><p>The school admin needs to select the current term before you can enter scores.</p></div>
+    {% elif not assignments %}
+    <div class="assignment-empty"><h4>No assignments for the current session</h4><p>Contact the school admin to set up your teaching assignments.</p></div>
+    {% elif not page_obj.paginator.count %}
+    <div class="assignment-empty"><h4>No matching assignments</h4><p>Try a different subject or class, or clear the filters to see your workload.</p></div>
+    {% elif browser_mode == 'classes' %}
+    <ul class="assignment-class-index" aria-label="Assigned classes">
+      {% for row in page_obj %}
+      <li>
+        <a href="{{ browser_url }}{{ row.query }}" hx-get="{{ browser_url }}{{ row.query }}" hx-push-url="true" class="assignment-class-link">
+          <div class="assignment-class-title"><h4>{{ row.school_class.name }}</h4><span class="assignment-text-link">Open class <i data-lucide="chevron-right" aria-hidden="true"></i></span></div>
+          <p>{{ row.assignment_count }} subject{{ row.assignment_count|pluralize }}</p>
+          {% if row.total %}
+          <div class="assignment-class-progress"><progress max="{{ row.total_scores }}" value="{{ row.complete_scores }}" aria-label="{{ row.school_class.name }} scoring progress"></progress><span>{{ row.complete_count }}/{{ row.assignment_count }} subjects fully scored</span></div>
+          {% if row.pending_count %}<span class="assignment-status-text">{{ row.pending_count }} incomplete</span>{% else %}<span class="assignment-success-text">Fully scored</span>{% endif %}
+          {% else %}<span class="assignment-help">No students · awaiting enrolment</span>{% endif %}
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <ul class="assignment-subject-results" aria-label="Teaching assignments">
+      {% for row in page_obj %}
+      <li>
+        <div class="assignment-subject-title"><h4>{{ row.assignment.subject.name }}</h4><p>{{ row.assignment.school_class.name }} · {{ row.assignment.subject.code }}</p></div>
+        <div class="assignment-subject-progress">
+          {% if row.total %}
+          <span class="{% if row.needs_action %}assignment-status-text{% else %}assignment-success-text{% endif %}">{% if row.needs_action %}Incomplete{% else %}Fully scored{% endif %}</span>
+          <progress max="{{ row.total }}" value="{{ row.complete }}" aria-label="{{ row.assignment.subject.name }} in {{ row.assignment.school_class.name }} scoring progress"></progress>
+          {% else %}<span class="assignment-help">No students</span>{% endif %}
+        </div>
+        {% if row.total %}<a href="{% url 'score_grid' row.assignment.pk %}" class="assignment-button assignment-button-secondary">{% if row.needs_action %}Enter scores{% else %}Review scores{% endif %}<span class="sr-only"> for {{ row.assignment.subject.name }} in {{ row.assignment.school_class.name }}</span><i data-lucide="arrow-right" aria-hidden="true"></i></a>
+        {% else %}<span class="assignment-help assignment-enrolment-hint">Awaiting enrolment</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if page_obj.has_other_pages %}
+    <nav class="assignment-pagination" aria-label="Assignment pages">
+      {% if previous_query %}<a href="{{ browser_url }}{{ previous_query }}" hx-get="{{ browser_url }}{{ previous_query }}" hx-push-url="true" class="assignment-button assignment-button-secondary">Previous</a>{% endif %}
+      <span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+      {% if next_query %}<a href="{{ browser_url }}{{ next_query }}" hx-get="{{ browser_url }}{{ next_query }}" hx-push-url="true" class="assignment-button assignment-button-secondary">Next</a>{% endif %}
+    </nav>
+    {% endif %}
+  </div>
+</section>

@@ -1,23 +1,23 @@
 {% if assignments %}
-<div class="flex flex-wrap gap-2">
-  {% for a in assignments %}
-  <div class="inline-flex items-center gap-2 bg-violet-50 border border-violet-100 rounded-full pl-3 pr-1 py-1 text-sm group">
-    <span class="text-gray-700">
-      {{ a.school_class.name }} · {{ a.subject.name }}
-      <span class="text-gray-400">({{ a.session.name }})</span>
-    </span>
-    <button type="button"
-            hx-post="{% url 'school_admin:assignment_delete' pk=a.pk %}"
-            hx-target="#assignment-rows"
-            hx-swap="innerHTML"
-            hx-confirm="Remove {{ a.subject.name }} from {{ a.school_class.name }} ({{ a.session.name }})?"
-            class="w-6 h-6 rounded-full flex items-center justify-center text-gray-400 hover:bg-red-100 hover:text-red-600 transition-colors opacity-50 group-hover:opacity-100"
-            title="Remove assignment">
-      <i data-lucide="x" class="w-3.5 h-3.5"></i>
-    </button>
-  </div>
+<ul class="assignment-admin-subjects">
+  {% for assignment in assignments %}
+  <li>
+    <div class="assignment-admin-subject-name"><strong>{{ assignment.subject.name }}</strong><span>{{ assignment.subject.code }}</span></div>
+    <details class="assignment-single-remove">
+      <summary class="assignment-text-link">Remove<span class="sr-only"> {{ assignment.subject.name }} assignment</span></summary>
+      <div class="assignment-single-confirmation">
+        <p>Remove {{ assignment.subject.name }} from this teacher’s assignments? Student scores will stay.</p>
+        <form method="post" action="{% url 'school_admin:assignment_delete' assignment.pk %}" hx-post="{% url 'school_admin:assignment_delete' assignment.pk %}" hx-target="#teacher-workspace" hx-swap="outerHTML">
+          {% csrf_token %}
+          <input type="hidden" name="teacher_q" value="{{ teacher_q }}">
+          <button type="button" class="assignment-button assignment-button-secondary" data-close-details data-js-only hidden>Cancel</button>
+          <button type="submit" class="assignment-button assignment-button-danger">Confirm removal</button>
+        </form>
+      </div>
+    </details>
+  </li>
   {% endfor %}
-</div>
+</ul>
 {% else %}
-<p class="text-sm text-gray-400 italic">No assignments yet. Use the form below to add some.</p>
+<p class="assignment-help assignment-empty">No subjects assigned in this class yet. Use Assign all subjects or choose subjects above.</p>
 {% endif %}

@@ -1,0 +1,17 @@
+{% if composer.subjects %}
+<div class="assignment-subject-choices" id="subject-pills">
+  {% for subject in composer.subjects %}
+  <label class="assignment-subject-choice{% if subject.assigned %} is-assigned{% endif %}">
+    <input type="checkbox" name="class_subject_ids" value="{{ subject.pk }}"
+           {% if subject.assigned %}checked disabled{% endif %}>
+    <span class="assignment-subject-choice-text">
+      <strong>{{ subject.name }}</strong>
+      <small>{{ subject.code }}</small>
+    </span>
+    {% if subject.assigned %}<span class="assignment-subject-tag">Assigned</span>{% endif %}
+  </label>
+  {% endfor %}
+</div>
+{% else %}
+<p class="assignment-help">No subjects configured for this class.</p>
+{% endif %}

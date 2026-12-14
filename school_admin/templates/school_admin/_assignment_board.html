@@ -1,0 +1,341 @@
+{% comment %}
+Session-scoped teacher assignment board.
+
+The whole region is one HTMX target so a successful add, removal, or clear
+refreshes the composer, summary, and directory together. The directory keeps a
+single search field and switches between the by-teacher and by-class lenses.
+{% endcomment %}
+<div id="teacher-workspace" class="assignment-board" data-assignment-workspace
+     hx-target="#teacher-workspace" hx-swap="outerHTML"
+     hx-sync="#teacher-workspace:drop" hx-history="false">
+
+  <div class="assignment-intro">
+    <p class="assignment-intro-text">Find a teacher or class, then add or remove the subjects they teach in one session.</p>
+  </div>
+
+  <div class="assignment-session-bar">
+    <form method="get" action="{% url 'school_admin:assignment_list' %}" class="assignment-session-form">
+      {% if view %}<input type="hidden" name="view" value="{{ view }}">{% endif %}
+      {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
+      <label for="assignment-session">Academic session</label>
+      <select id="assignment-session" name="session_id" data-autosubmit>
+        {% for item in sessions %}
+        <option value="{{ item.pk }}" {% if session.pk == item.pk %}selected{% endif %}>{{ item.name }}{% if item.is_current %} · Current{% endif %}</option>
+        {% endfor %}
+      </select>
+      <noscript><button type="submit" class="assignment-button assignment-button-secondary">Apply session</button></noscript>
+    </form>
+    {% if session %}
+    <p class="assignment-session-note">{{ summary.classes_total }} class{{ summary.classes_total|pluralize:"es" }} and {{ summary.subjects_total }} configured subject{{ summary.subjects_total|pluralize }} in {{ session.name }}.</p>
+    {% endif %}
+  </div>
+
+  {% if not session %}
+  <div class="assignment-panel assignment-empty-state">
+    <h2>No academic session yet</h2>
+    <p>Create an academic session before assigning teachers to classes.</p>
+    <a href="{% url 'school_admin:class_list' %}" class="assignment-button assignment-button-secondary">Go to classes</a>
+  </div>
+  {% else %}
+
+  <dl class="assignment-summary" aria-label="Assignment summary">
+    <div>
+      <dt>Assignments</dt>
+      <dd>{{ summary.assignments }}</dd>
+      <span>Teacher–subject links</span>
+    </div>
+    <div>
+      <dt>Teachers</dt>
+      <dd>{{ summary.teachers }}</dd>
+      <span>With at least one subject</span>
+    </div>
+    <div>
+      <dt>Classes covered</dt>
+      <dd>{{ summary.classes_covered }}<span class="assignment-summary-of"> / {{ summary.classes_total }}</span></dd>
+      <span>Classes with a teacher</span>
+    </div>
+    <div>
+      <dt>Unassigned subjects</dt>
+      <dd>{{ summary.subjects_unassigned }}</dd>
+      <span>Across all classes</span>
+    </div>
+  </dl>
+
+  <section class="assignment-composer" id="assign-subjects" aria-labelledby="composer-heading">
+    <details class="assignment-composer-details" {% if composer.open %}open{% endif %}>
+      <summary class="assignment-composer-summary">
+        <span class="assignment-composer-icon" aria-hidden="true"><i data-lucide="plus"></i></span>
+        <span class="assignment-composer-copy">
+          <strong id="composer-heading">Add assignments</strong>
+          <span>Pick a teacher, then a class, then the subjects they teach.</span>
+        </span>
+        <i data-lucide="chevron-down" class="assignment-composer-chevron" aria-hidden="true"></i>
+      </summary>
+
+      <div class="assignment-composer-body">
+        {% if assignment_form.errors %}
+        <div class="assignment-errors" role="alert" tabindex="-1" data-form-errors>
+          <h3>Assignments were not changed</h3>
+          <ul>
+            {% for field in assignment_form %}{% for error in field.errors %}<li>{{ field.label }}: {{ error }}</li>{% endfor %}{% endfor %}
+            {% for error in assignment_form.non_field_errors %}<li>{{ error }}</li>{% endfor %}
+          </ul>
+        </div>
+        {% endif %}
+
+        <form method="get" action="{% url 'school_admin:assignment_list' %}" class="assignment-composer-picker">
+          <input type="hidden" name="session_id" value="{{ session.pk }}">
+          {% if view %}<input type="hidden" name="view" value="{{ view }}">{% endif %}
+          {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
+          <input type="hidden" name="assign" value="1">
+          <div class="assignment-field">
+            <label for="composer-teacher">Teacher</label>
+            <select id="composer-teacher" name="teacher_id" data-autosubmit>
+              <option value="">Select a teacher</option>
+              {% for teacher in composer.teachers %}
+              <option value="{{ teacher.pk }}" {% if composer.teacher.pk == teacher.pk %}selected{% endif %}>{{ teacher.get_full_name|default:teacher.username }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="assignment-field">
+            <label for="composer-offering">Class</label>
+            <select id="composer-offering" name="offering_id" data-autosubmit>
+              <option value="">Select a class</option>
+              {% for offering in composer.offerings %}
+              <option value="{{ offering.pk }}" {% if composer.offering.pk == offering.pk %}selected{% endif %}>{{ offering.school_class.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <button type="submit" class="assignment-button assignment-button-secondary">Show subjects</button>
+        </form>
+
+        {% if composer.teacher and composer.offering %}
+        <div class="assignment-composer-context">
+          <div>
+            <h3>{{ composer.teacher.get_full_name|default:composer.teacher.username }}</h3>
+            <p>{{ composer.offering.school_class.name }} · {{ session.name }}</p>
+          </div>
+          <p class="assignment-composer-progress"><strong>{{ composer.assigned_count }} of {{ composer.subjects|length }}</strong> subjects assigned</p>
+        </div>
+
+        {% if composer.subjects %}
+        <form method="post" action="{% url 'school_admin:assignment_add' %}"
+              hx-post="{% url 'school_admin:assignment_add' %}" class="assignment-composer-form">
+          {% csrf_token %}
+          <input type="hidden" name="teacher_id" value="{{ composer.teacher.pk }}">
+          <input type="hidden" name="offering_id" value="{{ composer.offering.pk }}">
+          <input type="hidden" name="session_id" value="{{ session.pk }}">
+          <input type="hidden" name="view" value="{{ view }}">
+          <input type="hidden" name="q" value="{{ q }}">
+          <input type="hidden" name="action" value="assign_selected">
+          <fieldset>
+            <legend class="assignment-field-label">Subjects</legend>
+            {% include 'school_admin/_composer_subjects.html' %}
+          </fieldset>
+          <div class="assignment-composer-actions">
+            {% if composer.available_count %}
+            <button type="submit" class="assignment-button assignment-button-primary" data-assign-selected>Assign selected</button>
+            <span class="assignment-help" aria-live="polite" data-selection-count></span>
+            {% else %}
+            <p class="assignment-help">All configured subjects are already assigned to this teacher.</p>
+            {% endif %}
+          </div>
+        </form>
+
+        {% if composer.available_count %}
+        <form method="post" action="{% url 'school_admin:assignment_add' %}"
+              hx-post="{% url 'school_admin:assignment_add' %}" class="assignment-composer-bulk">
+          {% csrf_token %}
+          <input type="hidden" name="teacher_id" value="{{ composer.teacher.pk }}">
+          <input type="hidden" name="offering_id" value="{{ composer.offering.pk }}">
+          <input type="hidden" name="session_id" value="{{ session.pk }}">
+          <input type="hidden" name="view" value="{{ view }}">
+          <input type="hidden" name="q" value="{{ q }}">
+          <input type="hidden" name="action" value="assign_all">
+          <button type="submit" class="assignment-button assignment-button-secondary">Assign all remaining subjects</button>
+        </form>
+        {% endif %}
+        {% else %}
+        <div class="assignment-empty-inline">
+          <p>No subjects are configured for this class in {{ session.name }}.</p>
+          <a href="{% url 'school_admin:class_list' %}" class="assignment-text-link">Configure subjects</a>
+        </div>
+        {% endif %}
+        {% else %}
+        <p class="assignment-composer-hint">Choose a teacher and a class to see its subjects.</p>
+        {% endif %}
+      </div>
+    </details>
+  </section>
+
+  <section class="assignment-directory" aria-labelledby="directory-heading">
+    <div class="assignment-directory-heading">
+      <div>
+        <h2 id="directory-heading">Assignments in {{ session.name }}</h2>
+        <p>{% if q %}Results for “{{ q }}”{% else %}Everyone’s current teaching load, grouped the way you want to see it.{% endif %}</p>
+      </div>
+      <div class="assignment-view-switch" role="group" aria-label="Group assignments">
+        <a href="{{ view_teacher_url }}" class="assignment-view-option" {% if view == 'teacher' %}aria-current="page"{% endif %}>By teacher</a>
+        <a href="{{ view_class_url }}" class="assignment-view-option" {% if view == 'class' %}aria-current="page"{% endif %}>By class</a>
+      </div>
+    </div>
+
+    <form method="get" action="{% url 'school_admin:assignment_list' %}" class="assignment-search" role="search">
+      <input type="hidden" name="session_id" value="{{ session.pk }}">
+      <input type="hidden" name="view" value="{{ view }}">
+      <label for="assignment-search" class="assignment-search-label">Search assignments</label>
+      <div class="assignment-search-control">
+        <i data-lucide="search" aria-hidden="true"></i>
+        <input id="assignment-search" name="q" type="search" value="{{ q }}" maxlength="120"
+               autocomplete="off" spellcheck="false" placeholder="Teacher, subject, or class">
+      </div>
+      <button type="submit" class="assignment-button assignment-button-secondary">Search</button>
+      {% if q %}<a href="{{ clear_search_url }}" class="assignment-text-link">Clear search</a>{% endif %}
+    </form>
+
+    <div class="htmx-indicator assignment-busy" role="status">Updating assignments…</div>
+    <div class="assignment-errors" role="alert" tabindex="-1" data-assignment-error hidden></div>
+
+    {% if view == 'teacher' %}
+      <div class="assignment-card-list">
+        {% for group in teacher_groups %}
+        <article class="assignment-card assignment-teacher-card" id="teacher-{{ group.teacher.pk }}">
+          <header class="assignment-card-header">
+            <span class="assignment-avatar" aria-hidden="true">{{ group.teacher.first_name|first|upper }}{{ group.teacher.last_name|first|upper }}</span>
+            <div class="assignment-card-title">
+              <h3>{{ group.teacher.get_full_name|default:group.teacher.username }}</h3>
+              <p>{{ group.assignment_count }} assignment{{ group.assignment_count|pluralize }} · {{ group.class_count }} class{{ group.class_count|pluralize:"es" }}</p>
+            </div>
+            <a href="{{ group.assign_url }}" class="assignment-button assignment-button-secondary assignment-button-small">
+              <i data-lucide="plus" aria-hidden="true"></i>Add subject
+            </a>
+          </header>
+
+          {% if group.classes %}
+          <ul class="assignment-class-groups">
+            {% for row in group.classes %}
+            <li class="assignment-class-group">
+              <div class="assignment-class-group-heading">
+                <div>
+                  <h4>{{ row.offering.school_class.name }}</h4>
+                  <p>{{ row.assignment_count }} subject{{ row.assignment_count|pluralize }}</p>
+                </div>
+                <a href="{{ row.assign_url }}" class="assignment-text-link">Add subject</a>
+              </div>
+              <ul class="assignment-chips">
+                {% for assignment in row.assignments %}
+                <li class="assignment-chip">
+                  <span>{{ assignment.class_subject.subject.name }}</span>
+                  <form method="post" action="{% url 'school_admin:assignment_delete' assignment.pk %}"
+                        hx-post="{% url 'school_admin:assignment_delete' assignment.pk %}">
+                    {% csrf_token %}
+                    <input type="hidden" name="session_id" value="{{ session.pk }}">
+                    <input type="hidden" name="view" value="{{ view }}">
+                    <input type="hidden" name="q" value="{{ q }}">
+                    <button type="submit" class="assignment-chip-remove"
+                            aria-label="Remove {{ assignment.class_subject.subject.name }} from {{ group.teacher.get_full_name|default:group.teacher.username }}"
+                            title="Remove {{ assignment.class_subject.subject.name }}">
+                      <i data-lucide="x" aria-hidden="true"></i>
+                    </button>
+                  </form>
+                </li>
+                {% endfor %}
+              </ul>
+            </li>
+            {% endfor %}
+          </ul>
+          {% else %}
+          <p class="assignment-empty-inline">No assignments in this session. <a href="{{ group.assign_url }}" class="assignment-text-link">Add the first subject</a>.</p>
+          {% endif %}
+        </article>
+        {% empty %}
+        <div class="assignment-panel assignment-empty-state">
+          <h3>{% if q %}No teachers match “{{ q }}”{% else %}No teachers yet{% endif %}</h3>
+          <p>{% if q %}Try a different name, subject, or class, or clear the search.{% else %}Add teachers from Staff, then assign their subjects here.{% endif %}</p>
+          {% if q %}<a href="{{ clear_search_url }}" class="assignment-button assignment-button-secondary">Clear search</a>{% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="assignment-card-list">
+        {% for group in class_groups %}
+        <article class="assignment-card assignment-class-card" id="class-{{ group.offering.pk }}">
+          <header class="assignment-card-header">
+            <div class="assignment-card-title">
+              <h3>{{ group.offering.school_class.name }}</h3>
+              <p>{{ group.assigned_count }} of {{ group.configured_count }} subjects assigned · {{ group.teacher_count }} teacher{{ group.teacher_count|pluralize }}</p>
+            </div>
+            <a href="{{ group.assign_url }}" class="assignment-button assignment-button-secondary assignment-button-small">
+              <i data-lucide="plus" aria-hidden="true"></i>Assign subject
+            </a>
+          </header>
+
+          <div class="assignment-class-progress">
+            <progress value="{{ group.assigned_count }}" max="{{ group.configured_count|default:1 }}" aria-label="{{ group.assigned_count }} of {{ group.configured_count }} subjects assigned"></progress>
+            <span>{% if group.unassigned_count %}{{ group.unassigned_count }} unassigned subject{{ group.unassigned_count|pluralize }}{% else %}All configured subjects have a teacher{% endif %}</span>
+          </div>
+
+          <details class="assignment-class-subjects" {% if group.open %}open{% endif %}>
+            <summary>Show subjects <span>{{ group.match_count }} subject{{ group.match_count|pluralize }}</span></summary>
+            <ul class="assignment-subject-rows">
+              {% for row in group.subjects %}
+              <li>
+                <div class="assignment-subject-row-title">
+                  <strong>{{ row.subject.name }}</strong>
+                  <span>{{ row.subject.code }}</span>
+                </div>
+                <div class="assignment-subject-row-teachers">
+                  {% for assignment in row.assignments %}
+                  <span class="assignment-teacher-pill">
+                    <span>{{ assignment.teacher.get_full_name|default:assignment.teacher.username }}</span>
+                    <form method="post" action="{% url 'school_admin:assignment_delete' assignment.pk %}"
+                          hx-post="{% url 'school_admin:assignment_delete' assignment.pk %}">
+                      {% csrf_token %}
+                      <input type="hidden" name="session_id" value="{{ session.pk }}">
+                      <input type="hidden" name="view" value="{{ view }}">
+                      <input type="hidden" name="q" value="{{ q }}">
+                      <button type="submit" class="assignment-chip-remove"
+                              aria-label="Remove {{ assignment.teacher.get_full_name|default:assignment.teacher.username }} from {{ row.subject.name }}"
+                              title="Remove {{ assignment.teacher.get_full_name|default:assignment.teacher.username }}">
+                        <i data-lucide="x" aria-hidden="true"></i>
+                      </button>
+                    </form>
+                  </span>
+                  {% empty %}
+                  <span class="assignment-help">Unassigned</span>
+                  {% endfor %}
+                </div>
+                <a href="{{ group.assign_url }}" class="assignment-text-link">Assign</a>
+              </li>
+              {% empty %}
+              <li class="assignment-empty-inline">No subjects match “{{ q }}”.</li>
+              {% endfor %}
+            </ul>
+          </details>
+        </article>
+        {% empty %}
+        <div class="assignment-panel assignment-empty-state">
+          <h3>{% if q %}No classes match “{{ q }}”{% else %}No classes in this session{% endif %}</h3>
+          <p>{% if q %}Try a different class, subject, or teacher, or clear the search.{% else %}Create a class and configure its subjects first.{% endif %}</p>
+          {% if q %}<a href="{{ clear_search_url }}" class="assignment-button assignment-button-secondary">Clear search</a>{% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    {% endif %}
+
+    {% if page_obj and page_obj.has_other_pages %}
+    <nav class="assignment-pagination" aria-label="Assignment pages">
+      {% if previous_page_url %}<a href="{{ previous_page_url }}" class="assignment-button assignment-button-secondary">Previous</a>{% else %}<span></span>{% endif %}
+      <span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+      {% if next_page_url %}<a href="{{ next_page_url }}" class="assignment-button assignment-button-secondary">Next</a>{% else %}<span></span>{% endif %}
+    </nav>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  {% if update_teacher_count and composer.teacher %}
+  <span id="teacher-count-{{ composer.teacher.pk }}" class="assignment-count"
+        aria-label="{{ composer.teacher_assignment_count }} assignments"
+        hx-swap-oob="outerHTML">{{ composer.teacher_assignment_count }}</span>
+  {% endif %}
+</div>

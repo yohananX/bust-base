@@ -3,9 +3,11 @@ from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.views.generic.base import View
 from django.contrib import messages
+from django.utils.cache import patch_cache_control, patch_vary_headers
 
 from accounts.mixins import RoleRequiredMixin
 from accounts.models import Roles
+from academics.assignment_dashboard import build_teacher_workspace
 from academics.models import Score, TeacherAssignment
 from core.models import Term
 from students.models import ClassEnrollment
@@ -34,230 +36,99 @@ def _valid_score_fields(school):
     return fields
 
 
-class TeacherAssignmentListView(RoleRequiredMixin, View):
-    """Dashboard for the teacher portal — status, alerts, scoring progress."""
+ALL_COMPLETE_TOAST = (
+    "All assignments fully graded — every student in your classes has "
+    "complete marks for the current term."
+)
 
-    allowed_roles = [Roles.TEACHER]
-    template_name = "academics/teacher/assignment_list.html"
 
-    def get(self, request):
-        current_term = (
-            Term.objects.filter(
-                school=request.school,
-                is_current=True,
-            )
-            .select_related("session")
-            .first()
+def _current_term(school):
+    return (
+        Term.objects.filter(school=school, is_current=True)
+        .select_related("session")
+        .first()
+    )
+
+
+def _recent_scores(request, term, assignments):
+    """The five most recently touched scores, scoped to this teacher's work."""
+    if not term or not assignments:
+        return []
+    return (
+        Score.objects.filter(
+            school=request.school,
+            entered_by=request.user,
+            term=term,
+            class_subject_id__in=[
+                assignment.class_subject_id for assignment in assignments
+            ],
         )
-
-        assignments = TeacherAssignment.objects.none()
-        if current_term:
-            assignments = TeacherAssignment.objects.filter(
-                school=request.school,
-                teacher=request.user,
-                class_subject__class_offering__academic_session=current_term.session,
-            ).select_related(
-                "class_subject__subject",
-                "class_subject__class_offering__school_class",
-                "class_subject__class_offering__academic_session",
-            )
-
-        subject_count = len(set(a.subject_id for a in assignments))
-        class_count = len(set(a.school_class_id for a in assignments))
-
-        offering_ids = [a.class_offering_id for a in assignments]
-
-        # Per-assignment progress + term-aware aggregates for the current term
-        assignment_progress = []
-        if current_term and assignments:
-            class_subject_ids = list({a.class_subject_id for a in assignments})
-
-            # Map each student to their exact class offering.
-            student_offering = {}
-            for student_id, class_id in ClassEnrollment.objects.filter(
-                school=request.school,
-                class_offering_id__in=offering_ids,
-            ).values_list("student_id", "class_offering_id"):
-                student_offering.setdefault(student_id, class_id)
-
-            term_scores = list(
-                Score.objects.filter(
-                    school=request.school,
-                    class_subject_id__in=class_subject_ids,
-                    term=current_term,
-                ).select_related("class_subject__subject", "student")
-            )
-
-            for a in assignments:
-                total = ClassEnrollment.objects.filter(
-                    school=request.school,
-                    class_offering_id=a.class_offering_id,
-                ).count()
-                complete = 0
-                entered = 0
-                for sc in term_scores:
-                    if sc.class_subject_id != a.class_subject_id:
-                        continue
-                    if student_offering.get(sc.student_id) != a.class_offering_id:
-                        continue
-                    entered += 1
-                    if sc.is_complete:
-                        complete += 1
-                assignment_progress.append(
-                    {
-                        "assignment": a,
-                        "total": total,
-                        "entered": entered,
-                        "complete": complete,
-                        "pct": round(complete / total * 100) if total else 0,
-                        "needs_action": total > 0 and complete < total,
-                    }
-                )
-            assignment_progress.sort(
-                key=lambda p: (
-                    p["needs_action"] is False,
-                    p["assignment"].school_class.name,
-                    p["assignment"].subject.name,
-                )
-            )
-
-            # "X of Y students fully graded this term": a student counts as
-            # fully graded when every score for their class+subject this term
-            # is complete.
-            students_total = len(set(student_offering.keys()))
-            all_students_scored = 0
-            if students_total:
-                complete_per_student = {}
-                for sc in term_scores:
-                    if not sc.is_complete:
-                        continue
-                    sid = sc.student_id
-                    if sid not in student_offering:
-                        continue
-                    offering_id = student_offering[sid]
-                    # Only count scores for configurations the teacher owns in
-                    # this exact offering.
-                    if not any(
-                        a.class_offering_id == offering_id
-                        and a.class_subject_id == sc.class_subject_id
-                        for a in assignments
-                    ):
-                        continue
-                    complete_per_student.setdefault(sid, 0)
-                    complete_per_student[sid] += 1
-                # Expected score count per student = subjects taught in their class
-                subjects_per_offering = {}
-                for a in assignments:
-                    subjects_per_offering.setdefault(a.class_offering_id, set()).add(
-                        a.class_subject_id
-                    )
-                for sid, offering_id in student_offering.items():
-                    expected = len(subjects_per_offering.get(offering_id, set()))
-                    if expected and complete_per_student.get(sid, 0) >= expected:
-                        all_students_scored += 1
-        else:
-            students_total = 0
-            all_students_scored = 0
-
-        incomplete_assignments = sum(
-            1 for p in assignment_progress if p["needs_action"]
+        .select_related(
+            "student__user",
+            "class_subject__subject",
+            "class_subject__class_offering__school_class",
         )
-        all_complete = bool(assignments) and incomplete_assignments == 0
+        .order_by("-updated_at", "-pk")[:5]
+    )
 
-        # One-time success toast when everything is fully graded (once per login)
-        if all_complete and not request.session.get("_teacher_all_complete_toast"):
-            request.session["_teacher_all_complete_toast"] = True
-            messages.success(
-                request,
-                "All assignments fully graded — every student in your classes has "
-                "complete marks for the current term.",
-            )
 
-        # Most recently entered scores
-        recent_scores = []
-        for sc in (
-            Score.objects.filter(
-                school=request.school,
-                entered_by=request.user,
-            )
-            .select_related(
-                "student",
-                "student__user",
-                "class_subject__subject",
-                "class_subject__class_offering__school_class",
-            )
-            .order_by("-updated_at")[:5]
-        ):
-            recent_scores.append(
-                {
-                    "student_name": sc.student.user.get_full_name()
-                    or sc.student.user.username,
-                    "subject": sc.subject.name,
-                    "class_name": sc.class_subject.school_class.name,
-                    "total": sc.total_score if sc.is_complete else None,
-                    "complete": sc.is_complete,
-                    "passed": sc.passed,
-                    "updated_at": sc.updated_at,
-                }
-            )
-
-        return render(
-            request,
-            self.template_name,
-            {
-                "assignments": assignments,
-                "subject_count": subject_count,
-                "class_count": class_count,
-                "students_total": students_total,
-                "all_students_scored": all_students_scored,
-                "current_term": current_term,
-                "assignment_progress": assignment_progress,
-                "incomplete_assignments": incomplete_assignments,
-                "all_complete": all_complete,
-                "recent_scores": recent_scores,
-            },
-        )
+def _queue_rows(class_summaries, limit=5):
+    """Classes with unfinished scoring, most outstanding work first."""
+    pending = [row for row in class_summaries if row["pending_count"]]
+    pending.sort(key=lambda row: row["pending_count"], reverse=True)
+    return pending[:limit]
 
 
 class TeacherAssignmentsView(RoleRequiredMixin, View):
-    """Focused list of the teacher's assignments (separate from the dashboard)."""
+    """The full, searchable workspace for finding and scoring assignments."""
 
     allowed_roles = [Roles.TEACHER]
 
     def get(self, request):
-        current_term = (
-            Term.objects.filter(
-                school=request.school,
-                is_current=True,
-            )
-            .select_related("session")
-            .first()
+        term = _current_term(request.school)
+        context = build_teacher_workspace(
+            request.school, request.user, term, request.GET
         )
-        assignments = TeacherAssignment.objects.none()
-        if current_term:
-            assignments = (
-                TeacherAssignment.objects.filter(
-                    school=request.school,
-                    teacher=request.user,
-                    class_subject__class_offering__academic_session=current_term.session,
-                )
-                .select_related(
-                    "class_subject__subject",
-                    "class_subject__class_offering__school_class",
-                    "class_subject__class_offering__academic_session",
-                )
-                .order_by(
-                    "class_subject__class_offering__school_class__name",
-                    "class_subject__subject__name",
-                )
-            )
-        return render(
-            request,
-            "academics/teacher/assignments.html",
-            {
-                "assignments": assignments,
-            },
+        context["browser_url"] = request.path
+        is_htmx = request.headers.get(
+            "HX-Request"
+        ) == "true" and not request.headers.get("HX-History-Restore-Request")
+        template = (
+            "academics/teacher/_assignment_browser.html"
+            if is_htmx
+            else "academics/teacher/assignments.html"
         )
+        status = 200 if context["filters_valid"] else 400
+        response = render(request, template, context, status=status)
+        patch_vary_headers(response, ["HX-Request"])
+        patch_cache_control(response, private=True, no_store=True)
+        return response
+
+
+class TeacherAssignmentListView(RoleRequiredMixin, View):
+    """Landing overview: term status, what needs scoring, and recent activity.
+
+    The full directory lives on My Assignments; this page answers only
+    "what should I do next".
+    """
+
+    allowed_roles = [Roles.TEACHER]
+
+    def get(self, request):
+        term = _current_term(request.school)
+        context = build_teacher_workspace(request.school, request.user, term, {})
+        context["browser_url"] = reverse("teacher_assignments")
+        context["queue"] = _queue_rows(context["class_summaries"])
+        context["recent_scores"] = _recent_scores(request, term, context["assignments"])
+        if context["all_complete"] and not request.session.get(
+            "_teacher_all_complete_toast"
+        ):
+            request.session["_teacher_all_complete_toast"] = True
+            messages.success(request, ALL_COMPLETE_TOAST)
+        response = render(request, "academics/teacher/assignment_list.html", context)
+        patch_vary_headers(response, ["HX-Request"])
+        patch_cache_control(response, private=True, no_store=True)
+        return response
 
 
 class TeacherScoreGridView(RoleRequiredMixin, View):
