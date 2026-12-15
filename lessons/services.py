@@ -31,7 +31,13 @@ def record_enrollment_payment(enrollment, amount, method, reference, description
 
     issue_receipt(payment)
 
-    student_user = User.objects.filter(pk=enrollment.student_id).first()
+    student_user = None
+    if enrollment.student_id:
+        student = enrollment.student
+        if student.school_id == enrollment.school_id and student.user_id:
+            student_user = User.objects.filter(
+                pk=student.user_id, school=enrollment.school
+            ).first()
     if student_user and student_user.email:
         notify(
             recipient=student_user,

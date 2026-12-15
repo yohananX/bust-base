@@ -38,30 +38,29 @@ def _check_student_access(user, student, *, default_redirect="parent-pay"):
     """Return a redirect name when access is denied, or None when allowed.
 
     ADMIN is always allowed. PARENT must have an active guardian link.
-    STUDENT must be the student themselves.
+    STUDENT must be the student themselves. Any other role is denied.
     """
     if user.role == Roles.ADMIN:
         return None
     if student is None:
         return default_redirect
-    if user.role == Roles.STUDENT and student.user_id != user.pk:
-        return "student-pay"
-    if (
-        user.role == Roles.PARENT
-        and not student.guardian_links.filter(
+    if user.role == Roles.STUDENT:
+        return None if student.user_id == user.pk else "student-pay"
+    if user.role == Roles.PARENT:
+        if student.guardian_links.filter(
             school=student.school,
             guardian=user,
-        ).exists()
-    ):
+        ).exists():
+            return None
         return "parent-pay"
-    return None
+    return default_redirect
 
 
 @login_required
 @require_GET
 def invoice_detail(request, invoice_id):
     """Return invoice details as JSON. Students see own invoices, parents see linked children's."""
-    invoice = get_object_or_404(Invoice, pk=invoice_id)
+    invoice = get_object_or_404(Invoice, pk=invoice_id, school=request.school)
 
     # Permission check
     user = request.user
@@ -94,7 +93,7 @@ def invoice_detail(request, invoice_id):
 @require_POST
 def make_payment(request, invoice_id):
     """Initiate a Paystack payment for an invoice."""
-    invoice = get_object_or_404(Invoice, pk=invoice_id)
+    invoice = get_object_or_404(Invoice, pk=invoice_id, school=request.school)
 
     user = request.user
     redirect_name = _check_student_access(user, invoice.student)

@@ -418,18 +418,24 @@ def _handle_charge_success(event, data, webhook_log):
         logger.error(f'Webhook charge.success for {reference} with invalid amount')
         return JsonResponse({'status': 'invalid amount'}, status=400)
 
+    # Resolve the tenant school first so invoice and student lookups are
+    # tenant-scoped and must agree with it.
+    school = _resolve_event_school(event)
+    if school is None:
+        logger.error(f'Could not resolve school for webhook event {reference}')
+        return JsonResponse({'status': 'school not found'}, status=400)
+
     invoice = None
     if invoice_id:
-        try:
-            invoice = Invoice.objects.get(pk=invoice_id)
-        except Invoice.DoesNotExist:
+        invoice = Invoice.objects.filter(pk=invoice_id, school=school).first()
+        if invoice is None:
             logger.error(f'Invoice {invoice_id} not found for reference {reference}')
             return JsonResponse({'status': 'invoice not found'}, status=404)
 
     student = None
     if student_id:
         from students.models import Student
-        student = Student.objects.filter(pk=student_id).first()
+        student = Student.objects.filter(pk=student_id, school=school).first()
         if student is None:
             logger.error(f'Student {student_id} not found for reference {reference}')
             return JsonResponse({'status': 'student not found'}, status=404)
@@ -441,14 +447,6 @@ def _handle_charge_success(event, data, webhook_log):
             f'Webhook charge.success for {reference} without student for non-invoice payment'
         )
         return JsonResponse({'status': 'missing student_id'}, status=400)
-
-    # Resolve the tenant school, falling back to the student's school
-    school = _resolve_event_school(event)
-    if school is None and student is not None:
-        school = student.school
-    if school is None:
-        logger.error(f'Could not resolve school for webhook event {reference}')
-        return JsonResponse({'status': 'school not found'}, status=400)
 
     # Create the payment as CONFIRMED (it's already been charged by Paystack)
     payment = Payment.objects.create(

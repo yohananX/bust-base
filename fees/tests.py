@@ -1391,6 +1391,38 @@ class WebhookSecurityTest(BaseFeesTest):
         self.assertEqual(payment.method, Payment.Method.PAYSTACK)
         self.assertEqual(payment.reference, "SEC_REF_005")
 
+    def test_webhook_rejects_invoice_from_another_school(self):
+        """Resolved tenant school and invoice must agree in webhook-first branch."""
+        from fees.models import Payment
+        from core.models import School
+
+        other_school = School.objects.create(
+            name="Other School",
+            short_code="other-webhook",
+        )
+        response = self._post_webhook(
+            reference="TEN_REF_001",
+            metadata={"school_id": other_school.id, "invoice_id": self.invoice.id},
+        )
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(Payment.objects.filter(reference="TEN_REF_001").exists())
+
+    def test_webhook_rejects_student_from_another_school(self):
+        """Resolved tenant school and student must agree in webhook-first branch."""
+        from fees.models import Payment
+        from core.models import School
+
+        other_school = School.objects.create(
+            name="Other School 2",
+            short_code="other-webhook-2",
+        )
+        response = self._post_webhook(
+            reference="TEN_REF_002",
+            metadata={"school_id": other_school.id, "student_id": self.student.id},
+        )
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(Payment.objects.filter(reference="TEN_REF_002").exists())
+
 
 # ─── Paystack Upgrade: Unresolvable School Webhook Tests ──────────────────
 

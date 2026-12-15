@@ -30,13 +30,19 @@ class PayslipListView(RoleRequiredMixin, ListView):
 @login_required
 def payslip_detail(request, payslip_id):
     """Full payslip breakdown — staff see own, admins see all."""
-    payslip = get_object_or_404(Payslip, pk=payslip_id)
+    payslip = get_object_or_404(
+        Payslip, pk=payslip_id, school=request.user.school
+    )
 
     user = request.user
-    if user.role != Roles.ADMIN:
+    if user.role == Roles.ADMIN:
+        pass
+    elif user.role == Roles.TEACHER:
         staff_profile = getattr(user, 'staff_profile', None)
-        if not staff_profile or payslip.staff != staff_profile:
+        if not staff_profile or payslip.staff_id != staff_profile.pk:
             raise PermissionDenied('You do not have access to this payslip.')
+    else:
+        raise PermissionDenied('You do not have access to this payslip.')
 
     line_items = payslip.line_items.all()
     allowances = line_items.filter(line_type=PayslipLineItem.LineType.ALLOWANCE)
