@@ -5,6 +5,7 @@ mutate school B's data through any portal — including direct pk-probing of
 URLs. Covers the admin, teacher, parent, student portals plus superuser
 (school=None) behaviour.
 """
+import json
 from datetime import date
 from decimal import Decimal
 
@@ -18,7 +19,13 @@ from academics.models import ClassSubject, Subject, TeacherAssignment
 from core.models import AcademicSession, School, Term
 from fees.models import Invoice, Payment
 from finance.models import Expenditure, ExpenditureCategory, Project
-from payroll.models import AllowanceDefinition, PayGrade
+from payroll.models import (
+    AllowanceDefinition,
+    PayGrade,
+    PayrollRun,
+    Payslip,
+    StaffProfile,
+)
 from students.models import (
     ClassEnrollment,
     ClassOffering,
@@ -393,7 +400,7 @@ class ParentPortalLeakageTests(TwoSchoolsFixture):
         resp = self.client.get(
             reverse('fees:invoice-detail', args=[self.b['invoice'].pk])
         )
-        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.status_code, 404)
 
 
 class StudentPortalLeakageTests(TwoSchoolsFixture):
@@ -429,7 +436,7 @@ class StudentPortalLeakageTests(TwoSchoolsFixture):
         resp = self.client.get(
             reverse('fees:invoice-detail', args=[self.b['invoice'].pk])
         )
-        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.status_code, 404)
 
 
 class SuperuserBehaviourTests(TestCase):
@@ -479,4 +486,164 @@ class SuperuserBehaviourTests(TestCase):
     def test_superuser_blocked_from_parent_portal(self):
         self.client.force_login(self.superuser)
         resp = self.client.get(reverse('parent-children'))
+        self.assertEqual(resp.status_code, 403)
+
+class InvoiceApiLeakageTests(TwoSchoolsFixture):
+    """fees invoice JSON / payment API must be tenant-scoped and default-deny."""
+
+    def _invoice_url(self, name, fixture):
+        return reverse(name, args=[fixture["invoice"].pk])
+
+    def test_admin_foreign_invoice_json_404(self):
+        self.login(self.a["admin"])
+        resp = self.client.get(self._invoice_url("fees:invoice-detail", self.b))
+        self.assertEqual(resp.status_code, 404)
+
+    def test_admin_own_invoice_json_ok(self):
+        self.login(self.a["admin"])
+        resp = self.client.get(self._invoice_url("fees:invoice-detail", self.a))
+        self.assertEqual(resp.status_code, 200)
+
+    def test_admin_foreign_invoice_payment_404(self):
+        """Admin of A must not be able to initiate payment for B's invoice."""
+        from unittest.mock import patch
+
+        self.login(self.a["admin"])
+        with patch("fees.views.paystack_initiate") as initiate_mock:
+            resp = self.client.post(
+                self._invoice_url("fees:make-payment", self.b),
+                data=json.dumps({"email": "admin_a@test.edu"}),
+                content_type="application/json",
+            )
+        self.assertEqual(resp.status_code, 404)
+        initiate_mock.assert_not_called()
+
+    def test_teacher_foreign_invoice_json_404(self):
+        self.login(self.a["teacher"])
+        resp = self.client.get(self._invoice_url("fees:invoice-detail", self.b))
+        self.assertEqual(resp.status_code, 404)
+
+    def test_teacher_own_school_invoice_json_forbidden(self):
+        """Teachers have no invoice-access role — the access check is default-deny."""
+        self.login(self.a["teacher"])
+        resp = self.client.get(self._invoice_url("fees:invoice-detail", self.a))
+        self.assertEqual(resp.status_code, 403)
+
+    def test_teacher_foreign_invoice_payment_404(self):
+        from unittest.mock import patch
+
+        self.login(self.a["teacher"])
+        with patch("fees.views.paystack_initiate") as initiate_mock:
+            resp = self.client.post(
+                self._invoice_url("fees:make-payment", self.b),
+                data=json.dumps({}),
+                content_type="application/json",
+            )
+        self.assertEqual(resp.status_code, 404)
+        initiate_mock.assert_not_called()
+
+    def test_parent_own_invoice_json_ok(self):
+        self.login(self.a["parent"])
+        resp = self.client.get(self._invoice_url("fees:invoice-detail", self.a))
+        self.assertEqual(resp.status_code, 200)
+
+
+class PayslipDetailLeakageTests(TwoSchoolsFixture):
+    """payroll payslip detail must be tenant-scoped and role-gated."""
+
+    def setUp(self):
+        super().setUp()
+        self.payslip_a = self._make_payslip(self.school_a, self.a, "A")
+        self.payslip_b = self._make_payslip(self.school_b, self.b, "B")
+
+    @staticmethod
+    def _make_payslip(school, fixture, tag):
+        staff = StaffProfile.objects.create(
+            school=school,
+            user=fixture["teacher"],
+            employee_id=f"EMP-{tag}",
+            bank_name="Test Bank",
+            bank_account_number="0000000000",
+            bank_account_name=f"Teacher {tag}",
+            hire_date=date(2025, 1, 6),
+        )
+        run = PayrollRun.objects.create(
+            school=school,
+            label=f"Run {tag}",
+            period_start=date(2026, 1, 1),
+            period_end=date(2026, 1, 31),
+            pay_date=date(2026, 1, 31),
+            generated_by=fixture["admin"],
+        )
+        return Payslip.objects.create(
+            school=school,
+            staff=staff,
+            payroll_run=run,
+            base_salary=Decimal("100000.00"),
+            total_allowances=Decimal("0.00"),
+            total_deductions=Decimal("0.00"),
+            gross_pay=Decimal("100000.00"),
+            net_pay=Decimal("100000.00"),
+        )
+
+    def test_admin_foreign_payslip_404(self):
+        self.login(self.a["admin"])
+        resp = self.client.get(
+            reverse("payroll:payslip-detail", args=[self.payslip_b.pk])
+        )
+        self.assertEqual(resp.status_code, 404)
+
+    def test_admin_own_payslip_ok(self):
+        self.login(self.a["admin"])
+        resp = self.client.get(
+            reverse("payroll:payslip-detail", args=[self.payslip_a.pk])
+        )
+        self.assertEqual(resp.status_code, 200)
+
+    def test_teacher_foreign_payslip_404(self):
+        self.login(self.a["teacher"])
+        resp = self.client.get(
+            reverse("payroll:payslip-detail", args=[self.payslip_b.pk])
+        )
+        self.assertEqual(resp.status_code, 404)
+
+    def test_teacher_own_payslip_ok(self):
+        self.login(self.a["teacher"])
+        resp = self.client.get(
+            reverse("payroll:payslip-detail", args=[self.payslip_a.pk])
+        )
+        self.assertEqual(resp.status_code, 200)
+
+    def test_teacher_other_staff_payslip_forbidden(self):
+        """A teacher may not read a colleague's payslip in the same school."""
+        colleague = User.objects.create_user(
+            username="teacher_a2",
+            email="teacher_a2@test.edu",
+            password="testpass123",
+            school=self.school_a,
+            role=Roles.TEACHER,
+            first_name="Second",
+            last_name="Teacher",
+        )
+        colleague_staff = StaffProfile.objects.create(
+            school=self.school_a,
+            user=colleague,
+            employee_id="EMP-A2",
+            bank_name="Test Bank",
+            bank_account_number="1111111111",
+            bank_account_name="Second Teacher",
+            hire_date=date(2025, 1, 6),
+        )
+        other = Payslip.objects.create(
+            school=self.school_a,
+            staff=colleague_staff,
+            payroll_run=self.payslip_a.payroll_run,
+            base_salary=Decimal("90000.00"),
+            total_allowances=Decimal("0.00"),
+            total_deductions=Decimal("0.00"),
+            gross_pay=Decimal("90000.00"),
+            net_pay=Decimal("90000.00"),
+        )
+        self.login(self.a["teacher"])
+        resp = self.client.get(reverse("payroll:payslip-detail", args=[other.pk]))
         self.assertEqual(resp.status_code, 403)

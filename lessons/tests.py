@@ -415,3 +415,63 @@ class EnrollmentRegisterStudentViewTests(LessonsBase):
                 academic_session=session,
             ),
         )
+
+class RecordEnrollmentPaymentTests(LessonsBase):
+    """Payment receipting notifies the linked student's own user account."""
+
+    def setUp(self):
+        super().setUp()
+        self.student_user.email = "student@test.edu"
+        self.student_user.save(update_fields=["email"])
+        self.enrollment = LessonEnrollment.objects.create(
+            school=self.school,
+            lesson_class=self.lesson_class,
+            student=self.student,
+            parent_name="Obi Okafor",
+            parent_phones=["08012345678"],
+        )
+
+    def test_payment_notifies_linked_student_not_colliding_user(self):
+        from unittest.mock import patch
+
+        from .services import record_enrollment_payment
+
+        with patch("lessons.services.notify") as notify_mock:
+            record_enrollment_payment(
+                self.enrollment,
+                Decimal("15000.00"),
+                Payment.Method.CASH,
+                "LESSON-REF-1",
+                "Summer school fee",
+                self.admin,
+            )
+
+        notify_mock.assert_called_once()
+        self.assertEqual(
+            notify_mock.call_args.kwargs["recipient"],
+            self.student_user,
+        )
+
+    def test_payment_for_external_child_does_not_notify(self):
+        from unittest.mock import patch
+
+        from .services import record_enrollment_payment
+
+        external = LessonEnrollment.objects.create(
+            school=self.school,
+            lesson_class=self.lesson_class,
+            external_name="Zainab Musa",
+            parent_name="Amin Musa",
+            parent_phones=["08022222222"],
+        )
+        with patch("lessons.services.notify") as notify_mock:
+            record_enrollment_payment(
+                external,
+                Decimal("15000.00"),
+                Payment.Method.CASH,
+                "LESSON-REF-2",
+                "Summer school fee",
+                self.admin,
+            )
+
+        notify_mock.assert_not_called()
