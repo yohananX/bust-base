@@ -211,6 +211,12 @@ class InitiatePaymentView(RoleRequiredMixin, View):
                         "Amount must be greater than 0.",
                     )
                     return redirect(back_url)
+                if amount > invoice.balance:
+                    messages.error(
+                        request,
+                        f"Amount must be at most \u20a6{invoice.balance:,.2f} (the outstanding balance).",
+                    )
+                    return redirect(back_url)
         else:
             # Free-form payment — student_id required, amount required (> 0)
             raw_student_id = params.get("student_id")

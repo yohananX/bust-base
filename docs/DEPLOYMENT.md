@@ -168,6 +168,26 @@ python -c "from django.core.management.utils import get_random_secret_key; print
 2. Go to Settings → Developers → API Keys
 3. Copy live secret key (`sk_live_*`) and public key (`pk_live_*`)
 4. Set in `.env`
+5. With `DEBUG=False`, startup is refused when `PAYSTACK_SECRET_KEY` is empty,
+   placeholder text, or only the provider prefix (`sk_live_`/`sk_test_`).
+
+#### Payment reconciliation
+Webhook signatures fail closed when the secret key is missing or a
+placeholder. A Paystack `charge.success` (webhook or verify) that does not
+match the stored `Payment.amount` or that would exceed the invoice's
+outstanding balance never confirms and never issues a receipt. Instead the
+row stays `PENDING` with `requires_review=True`; the review flag change is
+recorded in `AuditLog`.
+
+To resolve a flagged payment:
+1. Open School Admin → Awaiting Confirmation (bank transfers and flagged
+   Paystack payments are listed together).
+2. Reconcile against the Paystack dashboard for the payment reference.
+3. Either edit the payment amount to the verified, allowable amount and
+   confirm it (confirmation clears the flag and issues a receipt), or reject
+   it with a reason shown to the payer.
+4. Never confirm more than the invoice's outstanding balance; cancel or
+   refund the excess with Paystack directly.
 
 ### Brevo (Email)
 1. Sign up at https://app.brevo.com
@@ -198,7 +218,7 @@ python -c "from django.core.management.utils import get_random_secret_key; print
 4. Configure `ALLOWED_HOSTS` with your real domain(s) (`*` and localhost-only are refused)
 5. Set `CSRF_TRUSTED_ORIGINS` to the same domains, with scheme (`https://…`)
 6. Set `DATABASE_URL`, plus matching `POSTGRES_DB`/`POSTGRES_USER`/`POSTGRES_PASSWORD` for Compose
-7. Add Paystack live keys (`sk_live_*`, `pk_live_*`)
+7. Add Paystack live keys (`sk_live_*`, `pk_live_*`); empty or placeholder keys block startup
 8. Add Brevo API key from https://app.brevo.com/settings/keys/api-key
 9. Configure `DEFAULT_FROM_EMAIL` with your verified domain
 10. Confirm `SECURE_SSL_REDIRECT=True` and HSTS settings

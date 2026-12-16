@@ -1300,8 +1300,8 @@ class WebhookSecurityTest(BaseFeesTest):
             Payment.Status.CONFIRMED,
         )
 
-    def test_amount_tamper_marks_failed_no_credit(self):
-        """Amount in kobo not matching payment.amount - FAILED, no credit, no receipt."""
+    def test_amount_tamper_kept_pending_for_review(self):
+        """Amount mismatch leaves the row PENDING with a review flag, no credit/receipt."""
         from fees.models import FeeReceipt, Payment
 
         payment = self._create_pending_payment("SEC_REF_002")
@@ -1309,7 +1309,8 @@ class WebhookSecurityTest(BaseFeesTest):
 
         self.assertEqual(response.status_code, 200)
         payment.refresh_from_db()
-        self.assertEqual(payment.status, Payment.Status.FAILED)
+        self.assertEqual(payment.status, Payment.Status.PENDING)
+        self.assertTrue(payment.requires_review)
         self.assertTrue(payment.webhook_processed)
         self.invoice.refresh_from_db()
         self.assertEqual(self.invoice.amount_paid, Decimal("0.00"))
@@ -1755,8 +1756,8 @@ class VerifyTransactionFallbackTest(BaseFeesTest):
         self.assertTrue(self.payment.webhook_processed)
         self.assertTrue(FeeReceipt.objects.filter(payment=self.payment).exists())
 
-    def test_verify_amount_mismatch_marks_failed(self):
-        """Verify result whose amount does not match - FAILED, no receipt, no credit."""
+    def test_verify_amount_mismatch_kept_pending_for_review(self):
+        """Verify amount mismatch - PENDING with review flag, no receipt, no credit."""
         from fees.models import FeeReceipt, Payment
 
         fake = {
@@ -1767,7 +1768,8 @@ class VerifyTransactionFallbackTest(BaseFeesTest):
 
         self.assertEqual(response.status_code, 200)
         self.payment.refresh_from_db()
-        self.assertEqual(self.payment.status, Payment.Status.FAILED)
+        self.assertEqual(self.payment.status, Payment.Status.PENDING)
+        self.assertTrue(self.payment.requires_review)
         self.assertEqual(FeeReceipt.objects.count(), 0)
         self.invoice.refresh_from_db()
         self.assertEqual(self.invoice.amount_paid, Decimal("0.00"))
@@ -1993,8 +1995,8 @@ class FlexibleInitiateTest(BaseFeesTest):
         self.invoice.refresh_from_db()
         self.assertEqual(self.invoice.amount_paid, Decimal("0.00"))
 
-    def test_amount_exceeding_balance_allowed_as_overpayment(self):
-        """An amount above the invoice balance is allowed as an overpayment."""
+    def test_amount_exceeding_balance_rejected(self):
+        """An amount above the invoice balance is rejected (no overpayment)."""
         response, mock_post = self._post_initiate(
             {
                 "invoice_id": self.invoice.id,
@@ -2005,13 +2007,13 @@ class FlexibleInitiateTest(BaseFeesTest):
         self.assertEqual(response.status_code, 302)
         self.assertRedirects(
             response,
-            "https://paystack.test/start",
+            reverse("parent-pay"),
             fetch_redirect_response=False,
         )
-        payment = Payment.objects.get(status=Payment.Status.PENDING)
-        self.assertEqual(payment.amount, Decimal("70000.00"))
-        self.assertEqual(payment.invoice, self.invoice)
-        mock_post.assert_called_once()
+        self.assertEqual(
+            Payment.objects.filter(status=Payment.Status.PENDING).count(), 0
+        )
+        mock_post.assert_not_called()
 
     def test_zero_amount_rejected(self):
         """A zero amount is rejected — no payment row is created."""
@@ -3190,10 +3192,10 @@ class PaymentAuditTrailTest(BaseFeesTest):
 
 
 class OverpaymentCapTest(BaseFeesTest):
-    """Overpayment: payments above the balance are accepted as credits.
+    """Payments above the outstanding balance are rejected.
 
-    display_balance clamps to 0 so overpaid invoices never show a negative
-    outstanding amount.
+    display_balance still clamps to 0 defensively, but new payments cannot
+    push an invoice negative.
     """
 
     def setUp(self):
@@ -3212,19 +3214,19 @@ class OverpaymentCapTest(BaseFeesTest):
             role=Roles.ADMIN,
         )
 
-    def test_admin_invoice_detail_post_allows_over_balance_overpayment(self):
+    def test_admin_invoice_detail_post_rejects_over_balance_overpayment(self):
         self.client.force_login(self.admin)
         resp = self.client.post(
             reverse("school_admin:invoice_detail", kwargs={"pk": self.invoice.pk}),
             {"amount": "65000.00", "method": Payment.Method.CASH, "reference": ""},
         )
         self.assertEqual(resp.status_code, 302)
-        payment = self.invoice.payments.get(method=Payment.Method.CASH)
-        self.assertEqual(payment.amount, Decimal("65000.00"))
-        self.assertEqual(payment.status, Payment.Status.CONFIRMED)
+        self.assertFalse(
+            self.invoice.payments.filter(method=Payment.Method.CASH).exists()
+        )
         self.invoice.refresh_from_db()
-        self.assertEqual(self.invoice.balance, Decimal("-5000.00"))
-        self.assertEqual(self.invoice.display_balance, Decimal("0.00"))
+        self.assertEqual(self.invoice.balance, Decimal("60000.00"))
+        self.assertEqual(self.invoice.display_balance, Decimal("60000.00"))
 
     def test_partial_payments_accumulate_to_balance(self):
         self.client.force_login(self.admin)
