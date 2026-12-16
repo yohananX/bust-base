@@ -1,12 +1,11 @@
 """
 URL configuration for school project.
 """
-from django.conf import settings
-from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import path, include, re_path
 from django.views.generic.base import RedirectView
 
+from core.media_views import serve_media
 from core.views import health
 
 urlpatterns = [
@@ -28,11 +27,6 @@ urlpatterns = [
     path('', RedirectView.as_view(url='/accounts/redirect/', permanent=False), name='home'),
 ]
 
-if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
-else:
-    # Serve uploaded media (passports, logos) from the shared volume in production.
-    # Adequate at school-system scale; swap for S3/CDN if traffic grows.
-    from django.views.static import serve
-
-    urlpatterns += [re_path(r'^media/(?P<path>.*)$', serve, {'document_root': settings.MEDIA_ROOT})]
+# Serve uploaded media through the authenticated, tenant-scoped view in every
+# environment (development and production) instead of django.views.static.serve.
+urlpatterns += [re_path(r'^media/(?P<path>.*)$', serve_media, name='media')]
