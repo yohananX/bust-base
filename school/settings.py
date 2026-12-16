@@ -49,10 +49,21 @@ _PLACEHOLDER_SECRET_MARKERS = (
 )
 
 
+_PLACEHOLDER_EXACT_VALUES = (
+    "sk_live_",
+    "sk_test_",
+    "pk_live_",
+    "pk_test_",
+    "xkeysib-",
+)
+
+
 def _is_placeholder_secret(value):
     if not value:
         return True
     lowered = value.lower()
+    if lowered in _PLACEHOLDER_EXACT_VALUES:
+        return True
     return any(marker in lowered for marker in _PLACEHOLDER_SECRET_MARKERS)
 
 
@@ -173,6 +184,7 @@ SECURE_REDIRECT_EXEMPT = [r"^health/$"]
 # HTTPS deployment safe are explicitly set. A missing var is a hard error
 # with a message pointing at the fix, not a silent downgrade.
 _database_url = env("DATABASE_URL", default="")
+_paystack_secret_key_env = env("PAYSTACK_SECRET_KEY", default="")
 
 if not DEBUG:
     _required = []
@@ -207,6 +219,11 @@ if not DEBUG:
         _required.append("SESSION_COOKIE_SECURE=True")
     if not CSRF_COOKIE_SECURE:
         _required.append("CSRF_COOKIE_SECURE=True")
+    if _is_placeholder_secret(_paystack_secret_key_env):
+        _required.append(
+            "PAYSTACK_SECRET_KEY - set the real Paystack secret key "
+            "(empty, provider-prefix-only and placeholder values are refused)"
+        )
     if _required:
         raise ImproperlyConfigured(
             "Production boot refused — missing or unsafe settings: "
@@ -398,7 +415,7 @@ Q_CLUSTER = {
 
 
 # ─── Payments ───────────────────────────────────────────────────────────────
-PAYSTACK_SECRET_KEY = env("PAYSTACK_SECRET_KEY", default="")
+PAYSTACK_SECRET_KEY = _paystack_secret_key_env
 PAYSTACK_PUBLIC_KEY = env("PAYSTACK_PUBLIC_KEY", default="")
 PAYSTACK_BASE_URL = env("PAYSTACK_BASE_URL", default="https://api.paystack.co")
 DEFAULT_CURRENCY = env("DEFAULT_CURRENCY", default="NGN")

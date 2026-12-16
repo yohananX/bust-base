@@ -125,7 +125,7 @@ class PaymentEndToEndTest(TestCase):
         )
         self.invoice = Invoice.objects.create(
             school=self.school, student=self.student, term=self.term,
-            total_amount=Decimal('60000.00'),
+            total_amount=Decimal('180000.00'),
         )
 
     def _post_webhook(self, event='charge.success', reference='E2E_REF_001',

@@ -652,6 +652,15 @@ class Payment(TenantScopedModel):
     verify_attempted = models.BooleanField(
         default=False, verbose_name=_("verify attempted")
     )
+    requires_review = models.BooleanField(
+        default=False,
+        verbose_name=_("requires review"),
+        help_text=_(
+            "Set when a gateway confirmation cannot be auto-applied (for "
+            "example an amount mismatch or overpayment); the row stays "
+            "PENDING for administrator reconciliation."
+        ),
+    )
 
     class Meta:
         verbose_name = _("payment")

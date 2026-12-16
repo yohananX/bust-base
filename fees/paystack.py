@@ -32,6 +32,48 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_API_BASE_URL = 'https://api.paystack.co'
 
+_PLACEHOLDER_KEY_MARKERS = (
+    'change-me',
+    'changeme',
+    'replace-with',
+    'not-a-runtime-secret',
+    'placeholder',
+    'your-secret',
+    'example-secret',
+)
+_PLACEHOLDER_KEY_EXACT = ('sk_live_', 'sk_test_', 'pk_live_', 'pk_test_')
+
+
+def _usable_paystack_secret_key():
+    """Return a usable Paystack secret key, or '' when missing/placeholder."""
+    key = (getattr(settings, 'PAYSTACK_SECRET_KEY', '') or '').strip()
+    if not key:
+        return ''
+    lowered = key.lower()
+    if lowered in _PLACEHOLDER_KEY_EXACT:
+        return ''
+    if any(marker in lowered for marker in _PLACEHOLDER_KEY_MARKERS):
+        return ''
+    return key
+
+
+def _flag_payment_for_review(payment, payload):
+    """Keep a PENDING payment open for administrator review, with an audit trail."""
+    payment.requires_review = True
+    payment.webhook_processed = True
+    payment.webhook_payload = payload
+    payment.save(
+        update_fields=['requires_review', 'webhook_processed', 'webhook_payload']
+    )
+
+
+def _exceeds_invoice_balance(payment, amount=None):
+    """True when an invoice-linked payment would overpay its invoice."""
+    if not payment.invoice_id:
+        return False
+    value = payment.amount if amount is None else amount
+    return value > payment.invoice.balance
+
 
 def _paystack_base_url():
     """Return the configured Paystack API base URL (falls back to the default)."""
@@ -57,7 +99,10 @@ def verify_webhook_signature(payload: bytes, signature: str) -> bool:
     Returns:
         True if the signature is valid, False otherwise
     """
-    secret_key = settings.PAYSTACK_SECRET_KEY
+    secret_key = _usable_paystack_secret_key()
+    if not secret_key:
+        logger.error('Paystack webhook rejected: PAYSTACK_SECRET_KEY is missing or a placeholder')
+        return False
     expected = hmac.new(
         key=secret_key.encode('utf-8'),
         msg=payload,
@@ -238,14 +283,29 @@ def confirm_payment_from_verify(payment, data):
 
     expected_kobo = int(payment.amount * 100)
     if expected_kobo != data.get('amount'):
-        # Amount mismatch — mark failed, never credit.
-        payment.status = Payment.Status.FAILED
-        payment.webhook_processed = True
-        payment.webhook_payload = {'verified': data}
-        payment.save(update_fields=['status', 'webhook_processed', 'webhook_payload'])
+        # Amount mismatch: keep the row open for review, never credit or fail
+        # it terminally (an actual charge may still exist at Paystack).
+        logger.warning(
+            f'Verify amount mismatch for payment {payment.reference}: '
+            f'expected {expected_kobo} kobo but verify reports {data.get("amount")}'
+        )
+        _flag_payment_for_review(
+            payment, {'verified': data, 'review_reason': 'amount_mismatch'}
+        )
+        return payment
+
+    if _exceeds_invoice_balance(payment):
+        logger.warning(
+            f'Verify overpayment for payment {payment.reference}: '
+            f'amount {payment.amount} exceeds invoice balance {payment.invoice.balance}'
+        )
+        _flag_payment_for_review(
+            payment, {'verified': data, 'review_reason': 'exceeds_invoice_balance'}
+        )
         return payment
 
     payment.status = Payment.Status.CONFIRMED
+    payment.requires_review = False
     payment.verified_at = timezone.now()
     payment.confirmed_at = timezone.now()
     payment.webhook_processed = True
@@ -272,10 +332,10 @@ def confirm_payment_from_verify(payment, data):
     payment.paid_by_phone = gateway['paid_by_phone'] or payment.paid_by_phone
 
     payment.save(update_fields=[
-        'status', 'verified_at', 'confirmed_at', 'webhook_processed',
-        'webhook_payload', 'currency', 'fees_charged', 'paid_on', 'channel',
-        'card_last4', 'card_brand', 'bank_name', 'paid_by_email',
-        'paid_by_name', 'paid_by_phone',
+        'status', 'requires_review', 'verified_at', 'confirmed_at',
+        'webhook_processed', 'webhook_payload', 'currency', 'fees_charged',
+        'paid_on', 'channel', 'card_last4', 'card_brand', 'bank_name',
+        'paid_by_email', 'paid_by_name', 'paid_by_phone',
     ])
     issue_receipt(payment)
     _notify_payment(
@@ -339,6 +399,17 @@ def _apply_paystack_success(payment, data, webhook_log):
     reference = data.get('reference')
     metadata = data.get('metadata') or {}
 
+    if _exceeds_invoice_balance(payment):
+        logger.warning(
+            f'Webhook overpayment for payment {reference}: '
+            f'amount {payment.amount} exceeds invoice balance {payment.invoice.balance}'
+        )
+        _flag_payment_for_review(
+            payment, {'webhook': data, 'review_reason': 'exceeds_invoice_balance'}
+        )
+        _mark_webhook_log_processed(webhook_log)
+        return JsonResponse({'status': 'overpayment review'})
+
     if not payment.student_id and metadata.get('student_id'):
         from students.models import Student
         student = Student.objects.filter(pk=metadata['student_id']).first()
@@ -352,8 +423,11 @@ def _apply_paystack_success(payment, data, webhook_log):
     )
     for field, value in kwargs.items():
         setattr(payment, field, value)
+    payment.requires_review = False
 
-    payment.save(update_fields=list(kwargs.keys()) + ['description'])
+    payment.save(
+        update_fields=list(kwargs.keys()) + ['description', 'requires_review']
+    )
     issue_receipt(payment)
     _notify_payment(
         payment,
@@ -387,12 +461,11 @@ def _handle_charge_success(event, data, webhook_log):
             _mark_webhook_log_processed(webhook_log)
             return JsonResponse({'status': 'already confirmed'})
 
-        # TAMPER CHECK: amount in the webhook must match what we sent to Paystack
+        # TAMPER CHECK: amount in the webhook must match what we sent to Paystack.
+        # A mismatch is not failed terminally: the money may actually have been
+        # collected, so the row stays PENDING with a review flag.
         if payment.amount is not None and int(payment.amount * 100) != amount_kobo:
-            payment.status = Payment.Status.FAILED
-            payment.webhook_processed = True
-            payment.webhook_payload = event
-            payment.save(update_fields=['status', 'webhook_processed', 'webhook_payload'])
+            _flag_payment_for_review(payment, event)
             logger.warning(
                 f'Amount mismatch for payment {reference}: '
                 f'expected {payment.amount} but webhook reports {amount_kobo} kobo'
@@ -400,7 +473,16 @@ def _handle_charge_success(event, data, webhook_log):
             _mark_webhook_log_processed(webhook_log)
             return JsonResponse({'status': 'amount mismatch'})
 
-        # Amount matches — confirm the existing payment row
+        if _exceeds_invoice_balance(payment):
+            _flag_payment_for_review(payment, event)
+            logger.warning(
+                f'Overpayment for payment {reference}: '
+                f'amount {payment.amount} exceeds invoice balance {payment.invoice.balance}'
+            )
+            _mark_webhook_log_processed(webhook_log)
+            return JsonResponse({'status': 'overpayment review'})
+
+        # Amount matches, confirm the existing payment row
         return _apply_paystack_success(payment, data, webhook_log)
 
     # No existing payment row — webhook-first fallback
@@ -448,10 +530,24 @@ def _handle_charge_success(event, data, webhook_log):
         )
         return JsonResponse({'status': 'missing student_id'}, status=400)
 
+    kwargs = _payment_kwargs_from_webhook(data, school, invoice, student, reference)
+    webhook_amount = Decimal(amount_kobo) / Decimal('100')
+    if invoice is not None and webhook_amount > invoice.balance:
+        # Money was charged but exceeds the outstanding balance: record it for
+        # administrator reconciliation instead of confirming an overpayment.
+        kwargs['status'] = Payment.Status.PENDING
+        kwargs['requires_review'] = True
+        kwargs.pop('confirmed_at', None)
+        Payment.objects.create(**kwargs)
+        _mark_webhook_log_processed(webhook_log)
+        logger.warning(
+            f'Webhook-first overpayment for reference {reference}: '
+            f'amount {webhook_amount} exceeds invoice balance {invoice.balance}'
+        )
+        return JsonResponse({'status': 'overpayment review'})
+
     # Create the payment as CONFIRMED (it's already been charged by Paystack)
-    payment = Payment.objects.create(
-        **_payment_kwargs_from_webhook(data, school, invoice, student, reference),
-    )
+    payment = Payment.objects.create(**kwargs)
     issue_receipt(payment)
     _notify_payment(
         payment,
@@ -588,13 +684,44 @@ def initiate_payment(invoice, parent_email, callback_url, existing_reference=Non
     if invoice is None and (amount is None or student is None):
         return {'error': 'Student and amount are required for payments without an invoice.'}
 
+    school = invoice.school if invoice is not None else student.school
+    payment = None
+    if existing_reference:
+        payment = Payment.objects.filter(
+            reference=existing_reference, school=school
+        ).first()
+
+    # Resolve the payable amount ONCE and reuse it for both the Payment row and
+    # the gateway payload. Explicit amounts must not exceed the invoice balance.
+    if amount is not None:
+        payable_amount = amount
+        if payable_amount <= 0:
+            return {'error': 'Amount must be greater than 0.'}
+        if invoice is not None and payable_amount > invoice.balance:
+            return {
+                'error': (
+                    f'Amount must be at most \u20a6{invoice.balance:,.2f} '
+                    f'(the outstanding balance).'
+                )
+            }
+    elif payment is not None:
+        payable_amount = payment.amount
+        if payable_amount is None or payable_amount <= 0:
+            return {'error': 'Amount must be greater than 0.'}
+    elif invoice is not None:
+        payable_amount = invoice.balance
+        if payable_amount <= 0:
+            return {'error': 'This invoice has no outstanding balance.'}
+    else:
+        return {'error': 'Student and amount are required for payments without an invoice.'}
+
     def _create_pending(reference):
         """Create a new PENDING Paystack payment row for the given reference."""
         return Payment.objects.create(
-            school=invoice.school if invoice is not None else student.school,
+            school=school,
             invoice=invoice,
             student=student,
-            amount=amount if amount is not None else invoice.balance,  # Server-side computed, never from client
+            amount=payable_amount,  # computed once above; never re-read later
             method=Payment.Method.PAYSTACK,
             reference=reference,
             status=Payment.Status.PENDING,
@@ -606,12 +733,11 @@ def initiate_payment(invoice, parent_email, callback_url, existing_reference=Non
 
     if existing_reference:
         reference = existing_reference
-        payment = Payment.objects.filter(reference=existing_reference).first()
         if payment is not None:
             # Refresh amount/description/student on the reused row when provided
             updates = {}
             if amount is not None:
-                updates['amount'] = amount
+                updates['amount'] = payable_amount
             if description is not None:
                 updates['description'] = description
             if student is not None:
@@ -625,7 +751,7 @@ def initiate_payment(invoice, parent_email, callback_url, existing_reference=Non
         payment = _create_pending(reference)
 
     # Paystack requires a valid email on initialize. Users may not have one
-    # recorded — fall back to a username-based address.
+    # recorded, so fall back to a username-based address.
     email = (parent_email or '').strip()
     if not email:
         resolved_student = student if student is not None else (
@@ -636,7 +762,7 @@ def initiate_payment(invoice, parent_email, callback_url, existing_reference=Non
 
     url = f'{_paystack_base_url()}/transaction/initialize'
     headers = {
-        'Authorization': f'Bearer {settings.PAYSTACK_SECRET_KEY}',
+        'Authorization': f'Bearer {_usable_paystack_secret_key()}',
         'Content-Type': 'application/json',
     }
     resolved_student = student if student is not None else (
@@ -660,10 +786,10 @@ def initiate_payment(invoice, parent_email, callback_url, existing_reference=Non
         ]
 
     def _initialize(reference):
-        """POST initialize to Paystack and persist the session on success."""
+        """POST initialize to Paystack using the single resolved payable amount."""
         payload = {
             'email': email,
-            'amount': int((amount if amount is not None else invoice.balance) * 100),  # kobo
+            'amount': int(payable_amount * 100),  # kobo; same value stored on the row
             'reference': reference,
             'callback_url': callback_url,
             'metadata': metadata,
@@ -701,7 +827,6 @@ def initiate_payment(invoice, parent_email, callback_url, existing_reference=Non
                 logger.error(f'Paystack API error (new reference): {e2}')
         return {'error': 'Payment gateway error. Please try again.'}
 
-
 def verify_transaction(reference):
     """
     Verify a Paystack transaction by its reference.
@@ -714,7 +839,7 @@ def verify_transaction(reference):
     """
     url = f'{_paystack_base_url()}/transaction/verify/{reference}'
     headers = {
-        'Authorization': f'Bearer {settings.PAYSTACK_SECRET_KEY}',
+        'Authorization': f'Bearer {_usable_paystack_secret_key()}',
         'Content-Type': 'application/json',
     }
     try:

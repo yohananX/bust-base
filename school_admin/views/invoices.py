@@ -111,6 +111,12 @@ class InvoiceDetailView(RoleRequiredMixin, View):
         if amount <= 0:
             messages.error(request, "Amount must be positive.")
             return redirect("school_admin:invoice_detail", pk=pk)
+        if amount > invoice.balance:
+            messages.error(
+                request,
+                f"Amount must be at most \u20a6{invoice.balance:,.2f} (the outstanding balance).",
+            )
+            return redirect("school_admin:invoice_detail", pk=pk)
 
         reference = request.POST.get("reference", "").strip()
         method = request.POST.get("method", "")
@@ -375,9 +381,9 @@ class PendingTransfersView(RoleRequiredMixin, View):
         school = request.school
         payments = (
             Payment.objects.filter(
+                Q(method=Payment.Method.BANK_TRANSFER) | Q(requires_review=True),
                 school=school,
                 status=Payment.Status.PENDING,
-                method=Payment.Method.BANK_TRANSFER,
             )
             .select_related(
                 "student__user",
@@ -415,8 +421,16 @@ class PendingTransferConfirmView(RoleRequiredMixin, View):
             messages.info(request, "This payment has already been processed.")
             return redirect("school_admin:pending_transfers")
 
+        if payment.invoice_id and payment.amount > payment.invoice.balance:
+            messages.error(
+                request,
+                f"Payment exceeds the outstanding balance of \u20a6{payment.invoice.balance:,.2f}.",
+            )
+            return redirect("school_admin:pending_transfers")
+
         with transaction.atomic():
             payment.status = Payment.Status.CONFIRMED
+            payment.requires_review = False
             payment.paid_on = timezone.now()
             payment.recorded_by = request.user
             payment.confirmed_by = request.user
@@ -430,6 +444,7 @@ class PendingTransferConfirmView(RoleRequiredMixin, View):
                     "confirmed_by",
                     "confirmed_at",
                     "webhook_processed",
+                    "requires_review",
                 ]
             )
             from fees.paystack import issue_receipt
@@ -488,12 +503,14 @@ class PendingTransferRejectView(RoleRequiredMixin, View):
 
         with transaction.atomic():
             payment.status = Payment.Status.REJECTED
+            payment.requires_review = False
             payment.rejection_reason = reason
             payment.reviewed_by = request.user
             payment.reviewed_at = timezone.now()
             payment.save(
                 update_fields=[
                     "status",
+                    "requires_review",
                     "rejection_reason",
                     "reviewed_by",
                     "reviewed_at",
@@ -565,6 +582,16 @@ class PaymentEditView(RoleRequiredMixin, View):
         if amount <= 0:
             messages.error(request, "Amount must be positive.")
             return back
+        if payment.invoice_id:
+            limit = payment.invoice.balance
+            if payment.status == Payment.Status.CONFIRMED:
+                limit += payment.amount
+            if amount > limit:
+                messages.error(
+                    request,
+                    f"Amount must be at most \u20a6{limit:,.2f} (the outstanding balance).",
+                )
+                return back
 
         method = request.POST.get("method", "")
         if method not in Payment.Method.values:
@@ -820,6 +847,13 @@ class StudentRecordPaymentView(RoleRequiredMixin, View):
                 )
                 if oldest_outstanding:
                     invoice = oldest_outstanding
+
+        if invoice is not None and amount > invoice.balance:
+            messages.error(
+                request,
+                f"Amount must be at most \u20a6{invoice.balance:,.2f} (the outstanding balance).",
+            )
+            return redirect("school_admin:student_detail", pk=student.pk)
 
         with transaction.atomic():
             payment = Payment.objects.create(

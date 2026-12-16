@@ -37,6 +37,8 @@ _MANAGED_KEYS = (
     "USE_X_FORWARDED_PROTO",
     "SENTRY_DSN",
     "TIME_ZONE",
+    "PAYSTACK_SECRET_KEY",
+    "PAYSTACK_PUBLIC_KEY",
 )
 
 _VALID_PRODUCTION = {
@@ -49,6 +51,7 @@ _VALID_PRODUCTION = {
     "SECURE_HSTS_SECONDS": "31536000",
     "SESSION_COOKIE_SECURE": "True",
     "CSRF_COOKIE_SECURE": "True",
+    "PAYSTACK_SECRET_KEY": "sk_test_phase3-valid-paystack-key",
 }
 
 
@@ -106,6 +109,28 @@ class ProductionGuardTests(SimpleTestCase):
         result = _import_settings(overrides)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("ALLOWED_HOSTS", result.stderr)
+
+    def test_missing_paystack_key_is_refused(self):
+        overrides = dict(_VALID_PRODUCTION)
+        overrides.pop("PAYSTACK_SECRET_KEY")
+        result = _import_settings(overrides)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("PAYSTACK_SECRET_KEY", result.stderr)
+
+    def test_placeholder_paystack_keys_are_refused(self):
+        for placeholder in (
+            "sk_live_",
+            "sk_test_",
+            "replace-with-paystack-secret-key",
+            "placeholder",
+        ):
+            with self.subTest(key=placeholder):
+                overrides = dict(
+                    _VALID_PRODUCTION, PAYSTACK_SECRET_KEY=placeholder
+                )
+                result = _import_settings(overrides)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("PAYSTACK_SECRET_KEY", result.stderr)
 
     def test_missing_database_url_is_refused(self):
         overrides = dict(_VALID_PRODUCTION)
