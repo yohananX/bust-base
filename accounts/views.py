@@ -1,5 +1,8 @@
 from django.contrib import messages
+from django.contrib.auth import update_session_auth_hash
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
 from django.shortcuts import redirect, render
 from django.views.generic.base import RedirectView, View
 
@@ -27,7 +30,7 @@ class ForcedPasswordChangeView(LoginRequiredMixin, View):
     """
 
     def dispatch(self, request, *args, **kwargs):
-        if not request.user.must_change_password:
+        if request.user.is_authenticated and not request.user.must_change_password:
             return redirect('post_login_redirect')
         return super().dispatch(request, *args, **kwargs)
 
@@ -47,8 +50,8 @@ class ForcedPasswordChangeView(LoginRequiredMixin, View):
             messages.error(request, 'Current password is incorrect.')
             return redirect('forced_password_change')
 
-        if len(new_password) < 6:
-            messages.error(request, 'New password must be at least 6 characters.')
+        if not new_password:
+            messages.error(request, 'Enter a new password.')
             return redirect('forced_password_change')
 
         if new_password != confirm_password:
@@ -59,8 +62,16 @@ class ForcedPasswordChangeView(LoginRequiredMixin, View):
             messages.error(request, 'New password must be different from the current one.')
             return redirect('forced_password_change')
 
+        try:
+            validate_password(new_password, request.user)
+        except ValidationError as exc:
+            for message in exc.messages:
+                messages.error(request, message)
+            return redirect('forced_password_change')
+
         request.user.set_password(new_password)
         request.user.must_change_password = False
         request.user.save(update_fields=['password', 'must_change_password'])
+        update_session_auth_hash(request, request.user)
         messages.success(request, 'Password updated. Welcome aboard!')
         return redirect('post_login_redirect')

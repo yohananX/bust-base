@@ -280,7 +280,6 @@ class StudentCreateView(RoleRequiredMixin, View):
                     phone_number=phone_number,
                     must_change_password=True,
                 )
-                request.session[f'credential_slip_{user.pk}'] = password
 
                 messages.success(
                     request,
@@ -635,10 +634,9 @@ class StudentGuardianCreateView(RoleRequiredMixin, View):
                     username = unique_username(first_name, last_name)
                     password = generate_password(8)
                     guardian.username = username
-                    guardian.password = password
+                    guardian.set_password(password)
                     guardian.must_change_password = True
                     guardian.save(update_fields=['username', 'password', 'must_change_password'])
-                    request.session[f'credential_slip_{guardian.pk}'] = password
 
                 if is_primary_contact:
                     StudentGuardianLink.objects.filter(student=student).update(is_primary_contact=False)
@@ -696,11 +694,11 @@ class StudentPasswordChangeView(RoleRequiredMixin, View):
         user.set_password(password)
         user.must_change_password = True
         user.save(update_fields=['password', 'must_change_password'])
-        request.session[f'credential_slip_{user.pk}'] = password
 
         name = user.get_full_name() or user.username
         messages.success(request, f'Password has been changed for {name}.')
-        return redirect('school_admin:credential_slip', pk=user.pk)
+        slips = [{'user': user, 'password': password}]
+        return render(request, 'school_admin/credential_batch_print.html', {'slips': slips})
 
 
 class StudentGuardianLinkDeleteView(RoleRequiredMixin, View):

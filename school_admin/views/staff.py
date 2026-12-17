@@ -1,7 +1,6 @@
 """Staff management views for school admin portal."""
 
 from django.shortcuts import render, get_object_or_404, redirect
-from django.urls import reverse
 from django.views.generic.base import View
 from django.contrib import messages
 from django.db.models import Q
@@ -94,17 +93,20 @@ class StaffCreateView(RoleRequiredMixin, View):
             role=role,
             school=school,
             phone_number=phone_number,
+            must_change_password=True,
         )
 
         messages.success(
             request,
-            f'Staff "{user.get_full_name() or user.username}" created. '
-            f'Username: {user.username} Password: {password}'
+            f'Staff "{user.get_full_name() or user.username}" created.'
         )
 
-        if role == Roles.TEACHER:
-            return redirect(f"{reverse('school_admin:assignment_list')}?teacher_id={user.pk}")
-        return redirect('school_admin:staff_list')
+        slips = [{'user': user, 'password': password}]
+        return render(
+            request,
+            'school_admin/credential_batch_print.html',
+            {'slips': slips},
+        )
 
 
 class StaffEditView(RoleRequiredMixin, View):
@@ -169,6 +171,7 @@ class StaffEditView(RoleRequiredMixin, View):
         user.phone_number = phone_number
         if password:
             user.set_password(password)
+            user.must_change_password = True
         user.save()
 
         messages.success(request, f'Staff "{user.get_full_name() or user.username}" updated successfully.')
