@@ -1,10 +1,84 @@
+import hashlib
+
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import update_session_auth_hash
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.password_validation import validate_password
+from django.contrib.auth.views import LoginView
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.shortcuts import redirect, render
 from django.views.generic.base import RedirectView, View
+
+
+def _login_failure_keys(request, username):
+    """Cache keys tracking failed logins per account/IP and per client IP.
+
+    Tracking the account with the client IP avoids a global per-username
+    lockout that could be abused to deny service to a known user, while the
+    per-IP counter still throttles password spraying across many usernames.
+    """
+    username_digest = hashlib.sha256(
+        username.strip().lower().encode('utf-8')
+    ).hexdigest()[:32]
+    ip = request.META.get('REMOTE_ADDR', 'unknown')
+    ip_digest = hashlib.sha256(ip.encode('utf-8')).hexdigest()[:16]
+    return (
+        f'login-fail:user-ip:{username_digest}:{ip_digest}',
+        f'login-fail:ip:{ip_digest}',
+    )
+
+
+def _is_login_locked(keys):
+    account_limit = getattr(settings, 'LOGIN_FAILURE_LIMIT', 5)
+    ip_limit = getattr(settings, 'LOGIN_IP_FAILURE_LIMIT', 20)
+    return (
+        (cache.get(keys[0]) or 0) >= account_limit
+        or (cache.get(keys[1]) or 0) >= ip_limit
+    )
+
+
+def _record_login_failure(keys):
+    timeout = getattr(settings, 'LOGIN_LOCKOUT_SECONDS', 300)
+    for key in keys:
+        cache.add(key, 0, timeout)
+        try:
+            cache.incr(key)
+        except ValueError:
+            cache.set(key, 1, timeout)
+
+
+def _clear_login_failures(keys):
+    # Clear only the account/IP counter; the per-IP counter decays on its own
+    # so a successful login cannot be used to reset a spray counter.
+    cache.delete(keys[0])
+
+
+class ThrottledLoginView(LoginView):
+    """Login view that locks out a username/client after repeated failures."""
+
+    def post(self, request, *args, **kwargs):
+        username = request.POST.get('username', '')
+        keys = _login_failure_keys(request, username)
+        if _is_login_locked(keys):
+            # Use an unbound form so a locked request never runs auth.
+            form = self.get_form_class()()
+            return self.render_to_response(
+                self.get_context_data(form=form, rate_limited=True),
+                status=429,
+            )
+        return super().post(request, *args, **kwargs)
+
+    def form_valid(self, form):
+        username = self.request.POST.get('username', '')
+        _clear_login_failures(_login_failure_keys(self.request, username))
+        return super().form_valid(form)
+
+    def form_invalid(self, form):
+        username = self.request.POST.get('username', '')
+        _record_login_failure(_login_failure_keys(self.request, username))
+        return super().form_invalid(form)
 
 
 class PostLoginRedirectView(LoginRequiredMixin, RedirectView):
