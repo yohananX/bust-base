@@ -46,7 +46,7 @@ _VALID_PRODUCTION = {
     "SECRET_KEY": "k9Qv2n7Lx4Tz8Rw3Ym6Bp1Hd5Fc0Gs9Ja2Ne7Ui4Ol8Pq3Vr6Wx1Zb5Cd0Ef2Gh7Ij",
     "ALLOWED_HOSTS": "app.example-school.test",
     "CSRF_TRUSTED_ORIGINS": "https://app.example-school.test",
-    "DATABASE_URL": "postgres://user:pass@db:5432/school",
+    "DATABASE_URL": "postgres://user:pass@db:5432/school?sslmode=require",
     "SECURE_SSL_REDIRECT": "True",
     "SECURE_HSTS_SECONDS": "31536000",
     "SESSION_COOKIE_SECURE": "True",
@@ -147,6 +147,50 @@ class ProductionGuardTests(SimpleTestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("SECURE_SSL_REDIRECT", result.stderr)
         self.assertIn("SECURE_HSTS_SECONDS", result.stderr)
+
+
+    def test_short_secret_key_is_refused(self):
+        overrides = dict(_VALID_PRODUCTION, SECRET_KEY="short-secret-key-123")
+        result = _import_settings(overrides)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SECRET_KEY", result.stderr)
+
+    def test_sqlite_database_url_is_refused(self):
+        overrides = dict(
+            _VALID_PRODUCTION, DATABASE_URL="sqlite:///db.sqlite3"
+        )
+        result = _import_settings(overrides)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("DATABASE_URL", result.stderr)
+
+    def test_mysql_database_url_is_refused(self):
+        overrides = dict(
+            _VALID_PRODUCTION,
+            DATABASE_URL="mysql://user:pass@db:3306/school?sslmode=require",
+        )
+        result = _import_settings(overrides)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("DATABASE_URL", result.stderr)
+
+    def test_remote_database_without_tls_is_refused(self):
+        for url in (
+            "postgres://user:pass@db:5432/school",
+            "postgres://user:pass@db:5432/school?sslmode=disable",
+            "postgres://user:pass@db:5432/school?sslmode=prefer",
+        ):
+            with self.subTest(url=url):
+                overrides = dict(_VALID_PRODUCTION, DATABASE_URL=url)
+                result = _import_settings(overrides)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("DATABASE_URL", result.stderr)
+
+    def test_loopback_database_without_tls_is_allowed(self):
+        overrides = dict(
+            _VALID_PRODUCTION,
+            DATABASE_URL="postgres://user:pass@127.0.0.1:5432/school",
+        )
+        result = _import_settings(overrides)
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
 
 
 class LanDeploymentTests(SimpleTestCase):

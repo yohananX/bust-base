@@ -4,7 +4,7 @@ Restores verify the SHA-256 sidecar when present, support custom-format
 PostgreSQL dumps, plain SQL, gzip-compressed SQL and gzip-compressed SQLite
 backups, and restore inside a single transaction where the engine allows it.
 Production restores require DEBUG=False to be explicitly acknowledged with
-ALLOW_PRODUCTION_RESTORE=1, and the caller must stop the web and worker
+ALLOW_PRODUCTION_RESTORE=1, and the caller must stop the web and scheduler
 services first.
 """
 
@@ -57,7 +57,7 @@ class Command(BaseCommand):
         if not settings.DEBUG and os.environ.get("ALLOW_PRODUCTION_RESTORE") != "1":
             raise CommandError(
                 "Refusing to restore in production without ALLOW_PRODUCTION_RESTORE=1. "
-                "Stop the web and worker services before restoring."
+                "Stop the web and scheduler services before restoring."
             )
 
         output_dir = backup_dir(options["output_dir"])

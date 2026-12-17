@@ -1250,25 +1250,23 @@ class ResultModerationViewTests(TestCase):
         self.assertEqual(tr_a.overall_position, 2)
 
     def test_reject_clears_position_and_updates_summary(self):
-        """Rejecting a score drops it from rankings and the term summary."""
+        """Rejecting a pending score excludes it from rankings and summaries."""
         stu_a = self._make_student("stu_a", "C001")
         stu_b = self._make_student("stu_b", "C002")
         score_a = self._score(stu_a, 8)
         score_b = self._score(stu_b, 10)
 
         self.client.force_login(self.admin_user)
-        for score in (score_a, score_b):
-            self.client.post(
-                reverse("school_admin:review_results"),
-                {
-                    "score_id": score.pk,
-                    "action": "approve",
-                    "term_id": self.term.pk,
-                    "class_id": self.school_class.pk,
-                },
-            )
-
-        # Reject the higher scorer
+        self.client.post(
+            reverse("school_admin:review_results"),
+            {
+                "score_id": score_a.pk,
+                "action": "approve",
+                "term_id": self.term.pk,
+                "class_id": self.school_class.pk,
+            },
+        )
+        # Reject B while it is still pending
         self.client.post(
             reverse("school_admin:review_results"),
             {
@@ -1284,13 +1282,33 @@ class ResultModerationViewTests(TestCase):
         self.assertEqual(score_b.moderation_status, Score.MODERATION_REJECTED)
         self.assertIsNone(score_b.position)
         self.assertEqual(score_a.position, 1)
-        # B's stale TermResult must be gone; A keeps theirs
         self.assertTrue(
             TermResult.objects.filter(student=stu_a, term=self.term).exists()
         )
         self.assertFalse(
             TermResult.objects.filter(student=stu_b, term=self.term).exists()
         )
+
+    def test_terminal_score_cannot_be_reopened(self):
+        """Only PENDING scores may transition to APPROVED or REJECTED."""
+        student = self._make_student("stu_term", "C003")
+        score = self._score(student, 8)
+        self.client.force_login(self.admin_user)
+        url = reverse("school_admin:review_results")
+        payload = {
+            "score_id": score.pk,
+            "action": "approve",
+            "term_id": self.term.pk,
+            "class_id": self.school_class.pk,
+        }
+        self.client.post(url, payload)
+        score.refresh_from_db()
+        self.assertEqual(score.moderation_status, Score.MODERATION_APPROVED)
+
+        # Rejecting an already-approved score must be refused.
+        self.client.post(url, dict(payload, action="reject"))
+        score.refresh_from_db()
+        self.assertEqual(score.moderation_status, Score.MODERATION_APPROVED)
 
     def test_approve_all_recomputes(self):
         """Bulk approval re-ranks everything in one pass."""
@@ -2547,12 +2565,12 @@ class StaffDeleteViewTest(TestCase):
             ).exists()
         )
         self.assertTrue(StaffProfile.objects.filter(pk=history["profile"].pk).exists())
-        self.assertTrue(PayrollRun.objects.filter(pk=history["payroll_run"].pk).exists())
+        self.assertTrue(
+            PayrollRun.objects.filter(pk=history["payroll_run"].pk).exists()
+        )
         self.assertTrue(Payslip.objects.filter(pk=history["payslip"].pk).exists())
         self.assertTrue(
-            SalaryDisbursement.objects.filter(
-                pk=history["disbursement"].pk
-            ).exists()
+            SalaryDisbursement.objects.filter(pk=history["disbursement"].pk).exists()
         )
 
     def test_superuser_cannot_delete_self(self):

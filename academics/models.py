@@ -676,6 +676,58 @@ class GradeScale(TenantScopedModel):
     def __str__(self):
         return f"{self.label} ({self.min_score}-{self.max_score})"
 
+    def clean(self):
+        """Validate grade scale bands for ordering, overlaps, and coverage."""
+        super().clean()
+        from django.core.exceptions import ValidationError
+
+        errors = {}
+
+        # min_score must be <= max_score
+        if self.min_score is not None and self.max_score is not None:
+            if self.min_score > self.max_score:
+                errors['min_score'] = _('Minimum score cannot exceed maximum score.')
+
+        if not self.school_id:
+            return
+
+        # Check for overlaps with other bands in the same school
+        overlapping = GradeScale.objects.filter(school=self.school)
+        if self.pk:
+            overlapping = overlapping.exclude(pk=self.pk)
+        overlapping = overlapping.filter(
+            min_score__lte=self.max_score,
+            max_score__gte=self.min_score,
+        )
+        if overlapping.exists():
+            errors['max_score'] = _('Grade bands must not overlap. Adjust the ranges.')
+
+        if errors:
+            raise ValidationError(errors)
+
+    @classmethod
+    def validate_full_coverage(cls, school, max_score=100):
+        """Assert that grade bands cover the full range 0..max_score without gaps."""
+        bands = cls.objects.filter(school=school).order_by('min_score')
+        if not bands:
+            raise ValidationError(_('No grade bands defined for this school.'))
+
+        # Check coverage from 0 to max_score
+        expected_min = 0
+        for band in bands:
+            if band.min_score > expected_min:
+                raise ValidationError(
+                    _('Grade bands have a gap: missing coverage from %(start)d to %(end)d.')
+                    % {'start': expected_min, 'end': band.min_score - 1}
+                )
+            expected_min = band.max_score + 1
+
+        if expected_min <= max_score:
+            raise ValidationError(
+                _('Grade bands do not cover the full range up to %(max)d. Missing from %(start)d.')
+                % {'max': max_score, 'start': expected_min}
+            )
+
     @classmethod
     def get_grade(cls, school, score):
         """Return the GradeScale label for a given score, or None."""

@@ -9,25 +9,26 @@
   starts the web process. A failed backup or migration aborts startup; Compose
   caps restarts with `restart: on-failure:3` so the rollout stops instead of
   crash-looping.
-- **Worker:** runs `python manage.py qcluster` with
+- **Scheduler:** runs `python manage.py run_scheduler` with
   `SKIP_MIGRATE=1`/`SKIP_COLLECTSTATIC=1`, so migrations and static collection
-  happen once per deployment (in `web`), not concurrently in both services.
-  No `async_task` call sites currently exist; notification delivery is
-  synchronous. Treat the worker as configured but idle.
+  happen once per deployment (in `web`), not concurrently in both services. The
+  scheduler wakes on a short poll interval and runs each daily maintenance task
+  at most once per UTC day after its target hour: database + media backup at
+  02:00 UTC and `compute_rankings` at 03:00 UTC. Notification delivery is
+  synchronous. Compose starts it with `restart: unless-stopped`.
 - **Database:** `docker-compose.yml` runs PostgreSQL 16. The container is
   initialised from `POSTGRES_DB`/`POSTGRES_USER`/`POSTGRES_PASSWORD`, which must
   match `DATABASE_URL`. The `web` image ships `postgresql-client-16`
   (`pg_dump`, `psql`, `pg_restore`), so backups and restores run in-container.
 - **Backups:** the `backup_data` volume is mounted at `/app/backups` on both
-  `web` and `worker`. It persists across `docker compose up --force-recreate`
+  `web` and `scheduler`. It persists across `docker compose up --force-recreate`
   and container rebuilds, but is still host-local: copy backups off-host on a
   schedule (see **Database and Media Backups**).
 - **Image tags:** `docker-compose.yml` references
   `ghcr.io/yohananx/bust-base:${IMAGE_TAG:-latest}`. Deploy and roll back by
   setting `IMAGE_TAG` to an immutable commit SHA and running `docker compose
   pull`. `build: .` remains available for local development.
-- **Cache:** Redis 7, bound to `127.0.0.1:6379` in Compose. Redis is the Django
-  cache; Django-Q2 uses the database ORM as its broker.
+- **Cache:** Redis 7 is the Django cache, bound to `127.0.0.1:6379` in Compose.
 - **TLS:** Compose publishes the app on `127.0.0.1:8000`. A TLS-terminating
   reverse proxy on the host (Caddy, nginx, or a cloud load balancer) publishes
   443 and forwards to it. `SECURE_SSL_REDIRECT=True` does **not** create an
@@ -97,22 +98,22 @@ already compressed; `--compress` selects maximum compression (`--compress=9`).
 
 ### Automated backup schedules
 
-The `worker` service runs Django-Q2 (`python manage.py qcluster`) against the
-database ORM broker. `entrypoint.sh` runs `python manage.py setup_schedules` on
-the `web` service after migrations (skip with `SKIP_SCHEDULES=1`), which
-idempotently creates Django-Q2 `Schedule` rows:
+The `scheduler` service runs `python manage.py run_scheduler`, which loops on a
+60-second poll (`--poll-seconds`) and runs each daily job at most once per UTC
+day once its hour has passed:
 
-- `daily-backup-and-media` (`core.tasks.scheduled_backup`, daily at 02:00 UTC):
+- `daily-backup-and-media` (`core.tasks.scheduled_backup`, 02:00 UTC):
   runs `backup_database` (database + media + checksums + pruning).
-- `daily-rankings-recompute` (`core.tasks.scheduled_rankings`, daily at 03:00
-  UTC): runs `compute_rankings` as a full backfill; moderation changes already
+- `daily-rankings-recompute` (`core.tasks.scheduled_rankings`, 03:00 UTC):
+  runs `compute_rankings` as a full backfill; moderation changes already
   recompute incrementally.
 
-Keep the `worker` service running for schedules to fire. Re-run
-`python manage.py setup_schedules` after restoring a database that predates
-the schedule rows. For the off-host copy, schedule a host cron/rsync or use
-managed database backups (RDS, Cloud SQL, Supabase) and object storage; the
-container backup command only writes to `BACKUP_DIR`.
+Keep the `scheduler` service running for schedules to fire. It keeps its
+"already ran today" state in memory, so a restart may re-run a job after its
+scheduled hour. For manual runs use `python manage.py run_scheduler --once`.
+For the off-host copy, schedule a host cron/rsync or use managed database
+backups (RDS, Cloud SQL, Supabase) and object storage; the container backup
+command only writes to `BACKUP_DIR`.
 
 **Pre-migration backup:** when migrations are pending, `entrypoint.sh` runs
 `backup_database` before `migrate --noinput`. If the dump fails, startup
@@ -127,7 +128,7 @@ media files over `MEDIA_ROOT`). Stop writers first so no transaction or upload
 is in flight:
 
 ```powershell
-docker compose stop web worker
+docker compose stop web scheduler
 ```
 
 With `DEBUG=False`, restore commands additionally require
@@ -183,10 +184,10 @@ passport photographs and bank-transfer proof images.
 
 1. Restart the stack:
    ```powershell
-   docker compose up -d web worker
+   docker compose up -d web scheduler
    ```
    The web entrypoint runs any migrations needed by the current image and
-   recreates schedules if missing.
+   starts the scheduler service.
 2. Run collectstatic if serving static files from a fresh volume:
    ```powershell
    docker compose exec web python manage.py collectstatic --noinput
@@ -206,7 +207,7 @@ passport photographs and bank-transfer proof images.
 
 - Restore checks the checksum sidecar automatically; do not edit backups or
   their `.sha256` files in place.
-- Always stop `web` and `worker` before restoring.
+- Always stop `web` and `scheduler` before restoring.
 - Test the restore procedure in staging first.
 - Keep at least 3 backup generations and copy `backup_data` off-server.
 - `--confirm` plus `ALLOW_PRODUCTION_RESTORE=1` (when `DEBUG=False`) prevent
@@ -294,10 +295,10 @@ To resolve a flagged payment:
 13. For error monitoring: set `SENTRY_DSN`
 14. Set `IMAGE_TAG` to the deployed commit SHA (or `latest` for a local build) and
     `BACKUP_RETENTION_DAYS` (default 30; `0` disables pruning).
-15. Start `db`, `redis`, `web`, and `worker` services. The `web` entrypoint takes
-    a pre-migration backup if needed, applies migrations, ensures schedules, and
-    collects static files. Keep `worker` running so scheduled backups and
-    rankings run.
+15. Start `db`, `redis`, `web`, and `scheduler` services. The `web` entrypoint
+    takes a pre-migration backup if needed, applies migrations, and collects
+    static files. Keep `scheduler` running so scheduled backups and rankings
+    run.
 16. Verify `/health/` returns `{"status": "ok"}` and `docker compose exec web
     pg_dump --version` reports 16.x.
 17. Run a manual backup (`docker compose exec web python manage.py backup_database`),
@@ -312,11 +313,11 @@ To resolve a flagged payment:
 2. Set `IMAGE_TAG` to that tag in `.env` (or export it for the command).
 3. Pull the exact image and recreate both services:
    ```powershell
-   docker compose pull web worker
-   docker compose up -d --force-recreate web worker
+   docker compose pull web scheduler
+   docker compose up -d --force-recreate web scheduler
    ```
-4. Verify `/health/` and the worker log.
-5. If the failed release included migrations, stop `web`/`worker` and restore
+4. Verify `/health/` and the scheduler log.
+5. If the failed release included migrations, stop `web`/`scheduler` and restore
    the pre-release database and media backups (see **Database and Media
    Restore**) before rolling the image back. The pre-migration backup taken by
    the entrypoint is in the `backup_data` volume (`/app/backups`).
@@ -326,7 +327,7 @@ To resolve a flagged payment:
 - **Development**: `locmem` cache backend (no Redis required)
 - **Production**: Redis via `django-redis` at `REDIS_URL`
 - Docker Compose includes a `redis` service on port `6379`
-- Cache invalidation: restart `web` and `worker` services
+- Cache invalidation: restart `web` and `scheduler` services
 
 ## S3 / Media Storage
 
@@ -351,6 +352,6 @@ To resolve a flagged payment:
 
 - Logs: structured JSON to stdout, captured by Docker/Kubernetes
 - Health: `/health/` endpoint checks DB connectivity
-- Queue: Django-Q2 is configured with `queue_limit=50`, but no async tasks are
-  currently enqueued; notifications are synchronous.
+- Maintenance: the `scheduler` service runs daily backups and ranking rebuilds;
+  notifications are delivered synchronously.
 - Payments: webhook logs in `fees_webhooklog` table

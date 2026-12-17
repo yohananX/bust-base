@@ -73,7 +73,16 @@ class ThrottledLoginView(LoginView):
     def form_valid(self, form):
         username = self.request.POST.get('username', '')
         _clear_login_failures(_login_failure_keys(self.request, username))
-        return super().form_valid(form)
+        response = super().form_valid(form)
+        user = self.request.user
+        if (
+            user.is_authenticated
+            and getattr(user, 'role', None) in ('ADMIN', 'TEACHER')
+        ):
+            self.request.session.set_expiry(
+                getattr(settings, 'STAFF_SESSION_COOKIE_AGE', 12 * 60 * 60)
+            )
+        return response
 
     def form_invalid(self, form):
         username = self.request.POST.get('username', '')

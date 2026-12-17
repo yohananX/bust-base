@@ -1,10 +1,53 @@
-"""Transactional services for session-scoped academic configuration."""
+"""Shared academic services.
 
+Consolidates the three publish entry points (school admin portal, Score admin action,
+Term admin action) so they all run the same logic and notifications.
+"""
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import transaction
 
-from .models import ClassSubject
+from academics.models import ClassSubject, Score
+from academics.publishing import notify_results_published
+from core.models import Term
 
+
+# ---- Results publishing ----
+
+def publish_results(term, *, school, request_user=None):
+    """Publish results for a term and send notifications.
+
+    Returns (updated, message) where updated is bool and message is a user-facing string.
+    """
+    if term.results_published:
+        return False, f'Results already published for term "{term.name}".'
+
+    term.results_published = True
+    term.save(update_fields=['results_published'])
+
+    student_ids = Score.objects.filter(
+        school=school, term=term
+    ).values_list('student', flat=True).distinct()
+    notify_results_published(term, student_ids)
+
+    return True, f'Results published for term "{term.name}".'
+
+
+def unpublish_results(term, *, school, request_user=None):
+    """Unpublish results for a term.
+
+    Returns (updated, message) where updated is bool and message is a user-facing string.
+    """
+    if not term.results_published:
+        return False, f'Results already unpublished for term "{term.name}".'
+
+    term.results_published = False
+    term.save(update_fields=['results_published'])
+
+    return True, f'Results unpublished for term "{term.name}".'
+
+
+# ---- Subject configuration copy ----
 
 @transaction.atomic
 def copy_subject_configurations(source_offering, target_offering):

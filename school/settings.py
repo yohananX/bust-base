@@ -16,6 +16,7 @@ from pathlib import Path
 import logging
 import os
 import socket
+from urllib.parse import parse_qs, urlparse
 
 import environ
 
@@ -65,6 +66,32 @@ def _is_placeholder_secret(value):
     if lowered in _PLACEHOLDER_EXACT_VALUES:
         return True
     return any(marker in lowered for marker in _PLACEHOLDER_SECRET_MARKERS)
+
+
+_MIN_SECRET_KEY_LENGTH = 50
+_LOOPBACK_DB_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
+_TLS_SSLMODES = {"require", "verify-ca", "verify-full"}
+
+
+def _database_url_problem(url):
+    """Return a human-readable problem with a production DATABASE_URL, or None."""
+    parsed = urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("postgres", "postgresql"):
+        return (
+            "DATABASE_URL - production requires a PostgreSQL URL "
+            "(postgres://...; SQLite and other engines are refused)"
+        )
+    host = (parsed.hostname or "").lower()
+    if host not in _LOOPBACK_DB_HOSTS:
+        query = parse_qs(parsed.query or "")
+        sslmode = (query.get("sslmode") or [""])[0].lower()
+        if sslmode not in _TLS_SSLMODES:
+            return (
+                "DATABASE_URL - remote PostgreSQL connections require TLS "
+                "(add ?sslmode=require or verify-full)"
+            )
+    return None
 
 
 def _get_local_ips():
@@ -119,7 +146,6 @@ INSTALLED_APPS = [
     "lessons",
     "school_admin",
     # Django contrib
-    "django_q",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -190,8 +216,13 @@ if not DEBUG:
     _required = []
     if _is_placeholder_secret(SECRET_KEY):
         _required.append(
-            "SECRET_KEY — set a real random value in .env "
+            "SECRET_KEY - set a real random value in .env "
             "(example/placeholder values are refused)"
+        )
+    elif len(SECRET_KEY) < _MIN_SECRET_KEY_LENGTH:
+        _required.append(
+            f"SECRET_KEY - use at least {_MIN_SECRET_KEY_LENGTH} characters "
+            "(generate one with get_random_secret_key)"
         )
     _production_hosts = {h for h in _allowed_hosts_env if h}
     if "*" in _production_hosts:
@@ -209,8 +240,12 @@ if not DEBUG:
         )
     if not _database_url:
         _required.append(
-            "DATABASE_URL — set the PostgreSQL URL (SQLite is development only)"
+            "DATABASE_URL - set the PostgreSQL URL (SQLite is development only)"
         )
+    else:
+        db_problem = _database_url_problem(_database_url)
+        if db_problem:
+            _required.append(db_problem)
     if not SECURE_SSL_REDIRECT:
         _required.append("SECURE_SSL_REDIRECT=True")
     if not SECURE_HSTS_SECONDS:
@@ -391,6 +426,11 @@ LOGIN_REDIRECT_URL = "/"
 LOGOUT_REDIRECT_URL = "/accounts/login/"
 
 # Failed-login throttling (account/IP and per-IP counters).
+# Staff sessions are deliberately shorter than the Django 14-day default.
+SESSION_COOKIE_AGE = env.int("SESSION_COOKIE_AGE", default=14 * 24 * 60 * 60)
+STAFF_SESSION_COOKIE_AGE = env.int(
+    "STAFF_SESSION_COOKIE_AGE", default=12 * 60 * 60
+)
 LOGIN_FAILURE_LIMIT = env.int("LOGIN_FAILURE_LIMIT", default=5)
 LOGIN_IP_FAILURE_LIMIT = env.int("LOGIN_IP_FAILURE_LIMIT", default=20)
 LOGIN_LOCKOUT_SECONDS = env.int("LOGIN_LOCKOUT_SECONDS", default=300)
@@ -410,19 +450,6 @@ EMAIL_BACKEND = env(
     "EMAIL_BACKEND", default="django.core.mail.backends.smtp.EmailBackend"
 )
 BREVO_API_KEY = env("BREVO_API_KEY", default="")
-
-# Django-Q2 uses the ORM as its broker; Redis is the cache, not the queue.
-Q_CLUSTER = {
-    "name": env("Q_CLUSTER_NAME", default="GHSS"),
-    "orm": "default",
-    "workers": env.int("Q_CLUSTER_WORKERS", default=2),
-    "timeout": 30,
-    "retry": 60,
-    "queue_limit": 50,
-    "bulk": 10,
-    "sync": False,
-}
-
 
 # ─── Payments ───────────────────────────────────────────────────────────────
 PAYSTACK_SECRET_KEY = _paystack_secret_key_env

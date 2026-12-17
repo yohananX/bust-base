@@ -22,6 +22,10 @@ from students.models import (
     Student,
     StudentGuardianLink,
 )
+
+VALID_GUARDIAN_RELATIONSHIPS = {
+    choice[0] for choice in StudentGuardianLink.RELATIONSHIP_CHOICES
+}
 from students.services import confirm_enrolment
 from students.utils import generate_admission_number, find_or_create_parent
 
@@ -134,7 +138,9 @@ class ClassImporter(BaseImporter):
                     stage_map = _build_stage_map()
 
                 stage = (
-                    stage_map.get(" ".join(section.split()).lower()) if section else None
+                    stage_map.get(" ".join(section.split()).lower())
+                    if section
+                    else None
                 )
 
                 try:
@@ -263,7 +269,10 @@ class SubjectImporter(BaseImporter):
                             pass_mark = int(pass_mark_raw) if pass_mark_raw else None
                         except (TypeError, ValueError):
                             errors.append(
-                                {"row": i, "message": "pass_mark must be a whole number"}
+                                {
+                                    "row": i,
+                                    "message": "pass_mark must be a whole number",
+                                }
                             )
                             continue
                         if pass_mark is not None and not 0 <= pass_mark <= 32767:
@@ -427,7 +436,9 @@ class StudentImporter(BaseImporter):
                 if User.objects.filter(username=username).exists():
                     skipped += 1
                     if self.verbose:
-                        self._log(f"Row {i}: SKIP — username '{username}' already exists")
+                        self._log(
+                            f"Row {i}: SKIP — username '{username}' already exists"
+                        )
                     continue
 
                 # Parse date of birth — optional, defaults to 2010-01-01
@@ -584,14 +595,35 @@ class StudentImporter(BaseImporter):
                                 }
                             )
 
-                        for g_idx, entry in enumerate(guardian_entries):
+                        seen_guardians = set()
+                        primary_assigned = False
+                        for entry in guardian_entries:
                             name = entry["name"]
                             email = entry["email"]
                             phone = entry["phone"]
-                            relationship = entry["relationship"]
+                            relationship = (entry["relationship"] or "GUARDIAN").upper()
 
                             if not name and not email and not phone:
                                 continue
+
+                            if relationship not in VALID_GUARDIAN_RELATIONSHIPS:
+                                raise ValidationError(
+                                    f"Invalid guardian relationship '{relationship}'. "
+                                    f"Expected one of: {', '.join(sorted(VALID_GUARDIAN_RELATIONSHIPS))}."
+                                )
+
+                            # Deduplicate guardians within the row before
+                            # creating any links (same person listed twice).
+                            fingerprint = (
+                                email.lower()
+                                if email
+                                else (
+                                    phone if phone else " ".join(name.lower().split())
+                                )
+                            )
+                            if fingerprint in seen_guardians:
+                                continue
+                            seen_guardians.add(fingerprint)
 
                             parent_user, was_created = find_or_create_parent(
                                 self.school,
@@ -617,13 +649,22 @@ class StudentImporter(BaseImporter):
                                     }
                                 )
 
-                            StudentGuardianLink.objects.create(
-                                school=self.school,
-                                student=student,
-                                guardian=parent_user,
-                                relationship=relationship,
-                                is_primary_contact=(g_idx == 0),
+                            link, link_created = (
+                                StudentGuardianLink.objects.get_or_create(
+                                    school=self.school,
+                                    student=student,
+                                    guardian=parent_user,
+                                    defaults={
+                                        "relationship": relationship,
+                                        "is_primary_contact": not primary_assigned,
+                                    },
+                                )
                             )
+                            if link_created:
+                                primary_assigned = True
+                            elif link.relationship != relationship:
+                                link.relationship = relationship
+                                link.save(update_fields=["relationship"])
                 except Exception as exc:
                     self._logger.exception(
                         "Row %s: failed to import student '%s %s'",
@@ -702,7 +743,9 @@ class StaffImporter(BaseImporter):
                 if User.objects.filter(username=username).exists():
                     skipped += 1
                     if self.verbose:
-                        self._log(f"Row {i}: SKIP — username '{username}' already exists")
+                        self._log(
+                            f"Row {i}: SKIP — username '{username}' already exists"
+                        )
                     continue
 
                 # Default role to TEACHER

@@ -87,11 +87,17 @@ class AdminItemCreateView(RoleRequiredMixin, View):
         try:
             with transaction.atomic():
                 school_class_id = request.POST.get('school_class')
+                # TEN-04: Validate school_class belongs to request.school
+                if school_class_id:
+                    school_class = get_object_or_404(SchoolClass, pk=school_class_id, school=school)
+                else:
+                    school_class = None
+
                 item = InventoryItem(
                     school=school,
                     name=request.POST.get('name', '').strip(),
                     category=request.POST.get('category', 'BOOK'),
-                    school_class_id=school_class_id if school_class_id else None,
+                    school_class=school_class,
                     sku=request.POST.get('sku', '').strip(),
                     unit=request.POST.get('unit', 'piece'),
                     total_stock=int(request.POST.get('initial_stock', 0)),
@@ -142,7 +148,12 @@ class AdminItemEditView(RoleRequiredMixin, View):
             item.name = request.POST.get('name', item.name).strip()
             item.category = request.POST.get('category', item.category)
             school_class_id = request.POST.get('school_class')
-            item.school_class_id = school_class_id if school_class_id else None
+            # TEN-04: Validate school_class belongs to request.school
+            if school_class_id:
+                school_class = get_object_or_404(SchoolClass, pk=school_class_id, school=request.school)
+                item.school_class = school_class
+            else:
+                item.school_class = None
             item.sku = request.POST.get('sku', '').strip()
             item.unit = request.POST.get('unit', item.unit)
             item.min_stock_threshold = int(request.POST.get('min_stock_threshold', item.min_stock_threshold))

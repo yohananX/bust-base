@@ -20,6 +20,11 @@ from fees.paystack import (
     verify_webhook_signature,
 )
 from fees.tests import BaseFeesTest
+from core.models import AcademicSession, School, Term
+from students.models import SchoolClass, Student, ClassEnrollment
+from accounts.models import Roles, User
+from django.db import IntegrityError
+from unittest.mock import MagicMock
 
 
 class FakePaystackResponse:
@@ -405,3 +410,259 @@ class PaymentReviewRecoveryTests(Phase3PaymentTestBase):
         payment.status = Payment.Status.CONFIRMED
         with self.assertRaises(ValidationError):
             payment.save(update_fields=["status"])
+
+
+class Phase8PaymentTenantScopingTests(Phase3PaymentTestBase):
+    """PAY-05: webhook payment lookup is scoped to the resolved school."""
+
+    def setUp(self):
+        super().setUp()
+        self.other_school = School.objects.create(
+            name="Other School", short_code="other"
+        )
+        self.other_session = AcademicSession.objects.create(
+            school=self.other_school,
+            name="2025/2026",
+            start_date=timezone.now().date(),
+            end_date=timezone.now().date(),
+            is_current=True,
+        )
+        self.other_term = Term.objects.create(
+            school=self.other_school,
+            session=self.other_session,
+            name="First Term",
+            start_date=timezone.now().date(),
+            end_date=timezone.now().date(),
+            is_current=True,
+        )
+        self.other_class = SchoolClass.objects.create(
+            school=self.other_school, name="JSS1"
+        )
+        other_user = User.objects.create_user(
+            username="other_student",
+            school=self.other_school,
+            role=Roles.STUDENT,
+        )
+        self.other_student = Student.objects.create(
+            school=self.other_school,
+            user=other_user,
+            admission_number="OTH001",
+            date_of_birth=timezone.now().date(),
+            gender=Student.MALE,
+            admission_date=timezone.now().date(),
+            status=Student.ACTIVE,
+        )
+        ClassEnrollment.objects.create(
+            school=self.other_school,
+            student=self.other_student,
+            school_class=self.other_class,
+            session=self.other_session,
+            is_current=True,
+        )
+        self.other_invoice = Invoice.objects.create(
+            school=self.other_school,
+            student=self.other_student,
+            term=self.other_term,
+            total_amount=Decimal("60000.00"),
+        )
+
+    def _post_for_other_school(self, event, reference, amount_kobo, metadata):
+        data = {
+            "reference": reference,
+            "amount": amount_kobo,
+            "paid_at": "2026-01-15T10:30:00.000Z",
+            "metadata": metadata,
+        }
+        payload = json.dumps({"event": event, "data": data}).encode("utf-8")
+        request = RequestFactory().post(
+            "/fees/api/paystack-webhook/",
+            data=payload,
+            content_type="application/json",
+            HTTP_X_PAYSTACK_SIGNATURE="test_signature",
+        )
+        with patch("fees.paystack.verify_webhook_signature", return_value=True):
+            return handle_webhook(request)
+
+    def test_charge_success_confirms_matching_tenant_not_first_reference(self):
+        shared_ref = "SHARED-REF-1"
+        payment_a = self._pending_paystack(shared_ref)
+        payment_b = Payment.objects.create(
+            school=self.other_school,
+            invoice=self.other_invoice,
+            student=self.other_student,
+            amount=Decimal("60000.00"),
+            method=Payment.Method.PAYSTACK,
+            reference=shared_ref,
+            status=Payment.Status.PENDING,
+            paid_on=timezone.now(),
+        )
+        response = self._post_for_other_school(
+            "charge.success",
+            shared_ref,
+            6000000,
+            {
+                "school_id": self.other_school.id,
+                "invoice_id": self.other_invoice.id,
+                "student_id": self.other_student.id,
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        payment_a.refresh_from_db()
+        payment_b.refresh_from_db()
+        self.assertEqual(payment_a.status, Payment.Status.PENDING)
+        self.assertEqual(payment_b.status, Payment.Status.CONFIRMED)
+
+    def test_charge_failed_only_fails_matching_tenant(self):
+        shared_ref = "SHARED-REF-2"
+        payment_a = self._pending_paystack(shared_ref)
+        payment_b = Payment.objects.create(
+            school=self.other_school,
+            invoice=self.other_invoice,
+            student=self.other_student,
+            amount=Decimal("60000.00"),
+            method=Payment.Method.PAYSTACK,
+            reference=shared_ref,
+            status=Payment.Status.PENDING,
+            paid_on=timezone.now(),
+        )
+        response = self._post_for_other_school(
+            "charge.failed",
+            shared_ref,
+            6000000,
+            {
+                "school_id": self.other_school.id,
+                "invoice_id": self.other_invoice.id,
+                "student_id": self.other_student.id,
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        payment_a.refresh_from_db()
+        payment_b.refresh_from_db()
+        self.assertEqual(payment_a.status, Payment.Status.PENDING)
+        self.assertEqual(payment_b.status, Payment.Status.FAILED)
+
+    def test_ambiguous_reference_without_metadata_is_rejected(self):
+        shared_ref = "SHARED-REF-3"
+        payment_a = self._pending_paystack(shared_ref)
+        payment_b = Payment.objects.create(
+            school=self.other_school,
+            invoice=self.other_invoice,
+            student=self.other_student,
+            amount=Decimal("60000.00"),
+            method=Payment.Method.PAYSTACK,
+            reference=shared_ref,
+            status=Payment.Status.PENDING,
+            paid_on=timezone.now(),
+        )
+        response = self._post_for_other_school(
+            "charge.failed", shared_ref, 6000000, {}
+        )
+        self.assertEqual(response.status_code, 400)
+        payment_a.refresh_from_db()
+        payment_b.refresh_from_db()
+        self.assertEqual(payment_a.status, Payment.Status.PENDING)
+        self.assertEqual(payment_b.status, Payment.Status.PENDING)
+
+
+class Phase8VerifyAndReceiptTests(Phase3PaymentTestBase):
+    """PAY-06: verify locks the payment; receipt tolerates a race."""
+
+    def test_verify_locks_payment_row(self):
+        payment = self._pending_paystack("P8-VERIFY-LOCK")
+        calls = []
+        original = Payment.objects.select_for_update
+
+        def spy(*args, **kwargs):
+            calls.append(True)
+            return original(*args, **kwargs)
+
+        with patch.object(Payment.objects, "select_for_update", side_effect=spy):
+            confirm_payment_from_verify(
+                payment,
+                {"status": "success", "amount": 6000000, "currency": "NGN"},
+            )
+        self.assertTrue(calls)
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.CONFIRMED)
+
+    def test_issue_receipt_recovers_from_concurrent_integrity_error(self):
+        from fees.paystack import issue_receipt
+
+        payment = self._pending_paystack("P8-RECEIPT-RACE")
+        payment.status = Payment.Status.CONFIRMED
+        payment.save(update_fields=["status"])
+        existing = FeeReceipt.objects.create(
+            school=self.school,
+            payment=payment,
+            receipt_number="RCP-RACE-001",
+        )
+        with patch.object(
+            FeeReceipt.objects,
+            "get_or_create",
+            side_effect=IntegrityError("duplicate"),
+        ):
+            receipt = issue_receipt(payment)
+        self.assertEqual(receipt.pk, existing.pk)
+        self.assertEqual(FeeReceipt.objects.filter(payment=payment).count(), 1)
+
+
+class Phase8WebhookFirstIdempotencyTests(Phase3PaymentTestBase):
+    """PAY-07: webhook-first creation is idempotent under duplicate callbacks."""
+
+    def test_duplicate_confirmed_callback_does_not_create_second_row(self):
+        reference = "P8-DUP-CONFIRMED"
+        existing = Payment.objects.create(
+            school=self.school,
+            invoice=self.invoice,
+            student=self.student,
+            amount=Decimal("60000.00"),
+            method=Payment.Method.PAYSTACK,
+            reference=reference,
+            status=Payment.Status.CONFIRMED,
+            webhook_processed=True,
+            paid_on=timezone.now(),
+        )
+        fake_manager = MagicMock()
+        fake_manager.filter.return_value.first.return_value = None
+        with patch.object(
+            Payment.objects, "select_for_update", return_value=fake_manager
+        ):
+            response = self._post_webhook(
+                reference=reference, amount_kobo=6000000
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.content)["status"], "already confirmed")
+        self.assertEqual(
+            Payment.objects.filter(school=self.school, reference=reference).count(),
+            1,
+        )
+        self.assertEqual(Payment.objects.get(pk=existing.pk).status, Payment.Status.CONFIRMED)
+
+    def test_duplicate_overpayment_callback_does_not_raise(self):
+        reference = "P8-DUP-OVER"
+        existing = Payment.objects.create(
+            school=self.school,
+            invoice=self.invoice,
+            student=self.student,
+            amount=Decimal("70000.00"),
+            method=Payment.Method.PAYSTACK,
+            reference=reference,
+            status=Payment.Status.PENDING,
+            paid_on=timezone.now(),
+        )
+        fake_manager = MagicMock()
+        fake_manager.filter.return_value.first.return_value = None
+        with patch.object(
+            Payment.objects, "select_for_update", return_value=fake_manager
+        ):
+            response = self._post_webhook(
+                reference=reference, amount_kobo=7000000
+            )
+        self.assertEqual(response.status_code, 200)
+        existing.refresh_from_db()
+        self.assertEqual(existing.status, Payment.Status.PENDING)
+        self.assertTrue(existing.requires_review)
+        self.assertEqual(
+            Payment.objects.filter(school=self.school, reference=reference).count(),
+            1,
+        )

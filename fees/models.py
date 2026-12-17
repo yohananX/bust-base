@@ -3,6 +3,7 @@ from django.db import models
 from django.db.models.functions import Coalesce
 from django.db.models import Value
 from django.core.exceptions import ValidationError
+from django.utils.text import slugify
 from django.utils.translation import gettext_lazy as _
 from django.utils import timezone
 from core.models import TenantScopedModel
@@ -30,7 +31,20 @@ class FeeCategory(TenantScopedModel):
         ("ALL", _("All students")),
     ]
 
+    REGISTRATION_SLUG = "registration-form"
+
     name = models.CharField(max_length=200, verbose_name=_("name"))
+    slug = models.CharField(
+        max_length=200,
+        blank=True,
+        default="",
+        db_index=True,
+        verbose_name=_("slug"),
+        help_text=_(
+            "Stable identifier set once from the category name; renaming the "
+            "category keeps this value so system billing guards still match."
+        ),
+    )
     is_compulsory = models.BooleanField(
         default=True,
         verbose_name=_("compulsory"),
@@ -61,6 +75,15 @@ class FeeCategory(TenantScopedModel):
         verbose_name = _("fee category")
         verbose_name_plural = _("fee categories")
         ordering = ["name"]
+
+    def save(self, *args, **kwargs):
+        if not self.slug:
+            self.slug = slugify(self.name) or "category"
+        super().save(*args, **kwargs)
+
+    @property
+    def is_registration(self):
+        return self.slug == self.REGISTRATION_SLUG
 
     def __str__(self):
         return self.name

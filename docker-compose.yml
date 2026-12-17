@@ -1,9 +1,29 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   db:
-    image: postgres:16-alpine
-    env_file: .env
+    image: postgres:16-alpine@sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 5s
@@ -23,19 +43,30 @@ services:
       - "127.0.0.1:8000:8000"
     volumes:
       # Named volumes preserve the image's appuser ownership (Docker copy-up).
-      # Do NOT bind-mount host paths here — that wipes the build-time
+      # Do NOT bind-mount host paths here - that wipes the build-time
       # collectstatic output and breaks WhiteNoise static serving.
       # WhiteNoise serves /static/ from Django; no nginx volume needed.
       - media_data:/app/media
       - static_data:/app/staticfiles
       - backup_data:/app/backups
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/', timeout=5)"]
+      # Send an allowed Host header (HEALTHCHECK_HOST or the first entry of
+      # ALLOWED_HOSTS) so a strict ALLOWED_HOSTS list does not make the
+      # container permanently unhealthy.
+      test: ["CMD", "python", "-c", "import os, urllib.request; host=(os.environ.get('HEALTHCHECK_HOST') or os.environ.get('ALLOWED_HOSTS', '127.0.0.1').split(',')[0].strip()); req=urllib.request.Request('http://127.0.0.1:8000/health/', headers={'Host': host}); urllib.request.urlopen(req, timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -44,31 +75,47 @@ services:
     # stops the rollout instead of crash-looping indefinitely.
     restart: on-failure:3
 
-  worker:
+  scheduler:
     image: ghcr.io/yohananx/bust-base:${IMAGE_TAG:-latest}
     build: .
-    command: python manage.py qcluster
     env_file: .env
     environment:
-      # The web service owns migrations and collectstatic for the deployment.
       SKIP_MIGRATE: "1"
       SKIP_COLLECTSTATIC: "1"
     volumes:
       - media_data:/app/media
+      - static_data:/app/staticfiles
       - backup_data:/app/backups
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
+    command: ["python", "manage.py", "run_scheduler"]
     restart: unless-stopped
 
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     ports:
       - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s

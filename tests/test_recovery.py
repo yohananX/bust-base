@@ -14,7 +14,7 @@ from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import SimpleTestCase, TestCase, override_settings
-from django_q.models import Schedule
+from datetime import datetime, timezone as dt_timezone
 
 from core.backup import (
     checksum_path_for,
@@ -378,20 +378,26 @@ class RestoreCommandTests(SimpleTestCase):
 
 
 class ScheduleTests(TestCase):
-    def test_setup_schedules_is_idempotent(self):
-        call_command("setup_schedules")
-        call_command("setup_schedules")
+    def test_due_tasks_respect_utc_hour_and_daily_dedupe(self):
+        from core.management.commands.run_scheduler import due_tasks
 
-        names = set(
-            Schedule.objects.filter(
-                name__in=["daily-backup-and-media", "daily-rankings-recompute"]
-            ).values_list("name", flat=True)
-        )
-        self.assertEqual(names, {"daily-backup-and-media", "daily-rankings-recompute"})
-        backup = Schedule.objects.get(name="daily-backup-and-media")
-        self.assertEqual(backup.func, "core.tasks.scheduled_backup")
-        self.assertEqual(backup.schedule_type, Schedule.DAILY)
-        self.assertEqual(backup.repeats, -1)
+        early = datetime(2026, 1, 5, 1, 30, tzinfo=dt_timezone.utc)
+        self.assertEqual(due_tasks(early, {}), [])
+
+        backup_hour = datetime(2026, 1, 5, 2, 0, tzinfo=dt_timezone.utc)
+        due = due_tasks(backup_hour, {})
+        self.assertEqual([name for name, _ in due], ["daily-backup-and-media"])
+
+        later = datetime(2026, 1, 5, 3, 0, tzinfo=dt_timezone.utc)
+        last_run = {
+            "daily-backup-and-media": later.date(),
+        }
+        due = due_tasks(later, last_run)
+        self.assertEqual([name for name, _ in due], ["daily-rankings-recompute"])
+        self.assertEqual(due_tasks(later, {
+            "daily-backup-and-media": later.date(),
+            "daily-rankings-recompute": later.date(),
+        }), [])
 
     def test_scheduled_tasks_call_commands(self):
         from core import tasks
@@ -402,6 +408,20 @@ class ScheduleTests(TestCase):
         with patch.object(tasks, "call_command") as mock_call:
             tasks.scheduled_rankings()
             mock_call.assert_called_once_with("compute_rankings")
+
+    def test_run_scheduler_once_runs_due_task(self):
+        from unittest.mock import MagicMock
+        from core import tasks
+        from core.management.commands import run_scheduler
+
+        now = datetime(2026, 1, 5, 3, 0, tzinfo=dt_timezone.utc)
+        with patch.object(run_scheduler.timezone, "now", return_value=now), \
+             patch.object(tasks, "scheduled_backup", MagicMock()) as backup, \
+             patch.object(tasks, "scheduled_rankings", MagicMock()) as rankings:
+            call_command("run_scheduler", "--once")
+
+        backup.assert_called_once_with()
+        rankings.assert_called_once_with()
 
 
 class RecoveryDeploymentArtifactTests(SimpleTestCase):
@@ -419,12 +439,14 @@ class RecoveryDeploymentArtifactTests(SimpleTestCase):
         self.assertIn("backup_data:/app/backups", compose)
         self.assertIn("ghcr.io/yohananx/bust-base:${IMAGE_TAG:-latest}", compose)
         self.assertIn("restart: on-failure:3", compose)
+        self.assertNotIn("qcluster", compose)
+        self.assertIn("manage.py\", \"run_scheduler", compose)
 
-    def test_entrypoint_backs_up_before_migrating_and_sets_schedules(self):
+    def test_entrypoint_backs_up_before_migrating(self):
         entrypoint = (Path(settings.BASE_DIR) / "entrypoint.sh").read_text(
             encoding="utf-8"
         )
         backup_index = entrypoint.index("backup_database")
         migrate_index = entrypoint.index("migrate --noinput")
         self.assertLess(backup_index, migrate_index)
-        self.assertIn("setup_schedules", entrypoint)
+        self.assertNotIn("setup_schedules", entrypoint)

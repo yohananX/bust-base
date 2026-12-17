@@ -103,10 +103,16 @@ def make_payment(request, invoice_id):
     if invoice.balance <= 0:
         return JsonResponse({"error": "Invoice already paid"}, status=400)
 
-    data = json.loads(request.body)
-    parent_email = data.get("email", user.email)
-    callback_url = data.get(
-        "callback_url", f"{request.build_absolute_uri('/fees/payment/callback/')}"
+    try:
+        data = json.loads(request.body or b"{}")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return JsonResponse({"error": "Invalid JSON body"}, status=400)
+    if not isinstance(data, dict):
+        return JsonResponse({"error": "Invalid JSON body"}, status=400)
+    parent_email = data.get("email") or user.email
+    # Never trust a client-supplied callback URL: pin it to our own return view.
+    callback_url = request.build_absolute_uri(
+        reverse("fees:payment-return")
     )
 
     result = paystack_initiate(invoice, parent_email, callback_url)

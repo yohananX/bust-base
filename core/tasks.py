@@ -1,4 +1,4 @@
-"""Callables invoked by Django-Q2 schedule rows."""
+"""Callables invoked by the in-container maintenance scheduler."""
 
 from django.core.management import call_command
 

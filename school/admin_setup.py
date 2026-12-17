@@ -4,20 +4,22 @@ Custom admin configuration — app ordering and model visibility.
 Called from school_admin/apps.py ready() hook,
 after all apps including admin are loaded.
 """
+
 import logging
+
 logger = logging.getLogger(__name__)
 
-APPS_TO_HIDE = {'django_q'}
-MODELS_TO_HIDE = {'auth.Group'}
+APPS_TO_HIDE = set()
+MODELS_TO_HIDE = {"auth.Group"}
 TARGET_ORDER = [
-    'students',   # Daily: rosters, enrollments
-    'fees',        # Daily/Weekly: invoices, payments
-    'academics',   # Weekly: subjects, scores
-    'payroll',     # Weekly/Monthly: payslips
-    'finance',     # Monthly: projects, reports
-    'notifications',  # As-needed: notification log
-    'core',        # Rarely: sessions, terms
-    'accounts',    # Rarely: users
+    "students",  # Daily: rosters, enrollments
+    "fees",  # Daily/Weekly: invoices, payments
+    "academics",  # Weekly: subjects, scores
+    "payroll",  # Weekly/Monthly: payslips
+    "finance",  # Monthly: projects, reports
+    "notifications",  # As-needed: notification log
+    "core",  # Rarely: sessions, terms
+    "accounts",  # Rarely: users
 ]
 
 # Sentinel to prevent double-patching
@@ -40,17 +42,18 @@ def setup_admin():
         app_list = original(site_instance, request)
 
         # Filter out hidden apps entirely
-        app_list = [a for a in app_list if a['app_label'] not in APPS_TO_HIDE]
+        app_list = [a for a in app_list if a["app_label"] not in APPS_TO_HIDE]
 
         # Filter hidden models from remaining apps
         for app in app_list:
-            app['models'] = [
-                m for m in app.get('models', [])
+            app["models"] = [
+                m
+                for m in app.get("models", [])
                 if f"{app['app_label']}.{m['object_name']}" not in MODELS_TO_HIDE
             ]
 
         # Reorder
-        app_dict = {app['app_label']: app for app in app_list}
+        app_dict = {app["app_label"]: app for app in app_list}
         ordered = []
         seen = set()
         for label in TARGET_ORDER:
@@ -59,7 +62,7 @@ def setup_admin():
                 seen.add(label)
 
         for app in app_list:
-            if app['app_label'] not in seen:
+            if app["app_label"] not in seen:
                 ordered.append(app)
 
         return ordered
@@ -69,11 +72,16 @@ def setup_admin():
     def custom_logout(self, request, extra_context=None):
         from django.contrib.auth import logout
         from django.shortcuts import redirect
+
         logout(request)
-        return redirect('/accounts/login/')
+        return redirect("/accounts/login/")
 
     AdminSite.logout = custom_logout
 
     AdminSite.get_app_list = ordered_get_app_list
-    logger.info("Admin setup: reordered %d apps, hidden %d apps + %d models, overrode logout redirect",
-                len(TARGET_ORDER), len(APPS_TO_HIDE), len(MODELS_TO_HIDE))
+    logger.info(
+        "Admin setup: reordered %d apps, hidden %d apps + %d models, overrode logout redirect",
+        len(TARGET_ORDER),
+        len(APPS_TO_HIDE),
+        len(MODELS_TO_HIDE),
+    )
