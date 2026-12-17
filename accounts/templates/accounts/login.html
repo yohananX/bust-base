@@ -25,8 +25,12 @@
       <p class="text-[var(--color-ink-muted)] mt-3 text-sm">Log in to your account</p>
     </div>
     <div class="bg-[var(--color-surface)] rounded-lg shadow-sm p-6 sm:p-8">
-      {% if form.errors %}
-        <div class="mb-6 p-4 bg-[var(--color-status-danger-tint)] border border-[var(--color-status-danger)]/40 rounded-md">
+      {% if rate_limited %}
+        <div class="mb-6 p-4 bg-[var(--color-status-danger-tint)] border border-[var(--color-status-danger)]/40 rounded-md" role="alert">
+          <p class="text-sm text-[var(--color-status-danger)] font-medium">Too many failed login attempts. Please wait a few minutes and try again.</p>
+        </div>
+      {% elif form.errors %}
+        <div class="mb-6 p-4 bg-[var(--color-status-danger-tint)] border border-[var(--color-status-danger)]/40 rounded-md" role="alert">
           <p class="text-sm text-[var(--color-status-danger)] font-medium">Invalid username or password. Please try again.</p>
         </div>
       {% endif %}
