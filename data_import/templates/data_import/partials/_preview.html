@@ -13,6 +13,20 @@
       <div>{% if academic_session %}<p>Default session: <strong class="font-semibold">{{ academic_session.name }}</strong></p>{% else %}<p>Sessions supplied by your CSV.</p>{% endif %}{% if has_row_sessions %}<p class="mt-1 text-xs text-ink-muted">Filled <code>session_name</code> values in the CSV override the default for those rows.</p>{% endif %}</div>
     </div>
     {% endif %}
+    {% if import_type == 'students' %}
+    <div class="bg-paper border border-line rounded-lg p-4 space-y-2 text-sm text-ink" aria-label="Student import options">
+      <h3 class="text-xs font-semibold uppercase tracking-wide text-ink-muted">Student options</h3>
+      <p>Enrol in current session: <strong class="font-semibold">{% if enrol_students %}Yes{% if current_session %} ({{ current_session.name }}){% endif %}{% else %}No{% endif %}</strong></p>
+      {% if enrol_students and not current_session %}<p class="text-xs text-warning">No current academic session is set, so students will be imported without enrolment.</p>{% endif %}
+      <p>Generate current-term invoices: <strong class="font-semibold">{% if generate_invoices %}Yes{% if current_term %} ({{ current_term.name }}){% endif %}{% else %}No{% endif %}</strong></p>
+      {% if generate_invoices and not current_term %}<p class="text-xs text-warning">No current term is set, so invoices will not be generated.</p>{% elif generate_invoices %}<p class="text-xs text-ink-muted">Primary guardians receive an invoice email when the import completes.</p>{% endif %}
+      <p class="text-xs text-ink-muted">One-time passwords will be shown once on credential slips after the import.</p>
+    </div>
+    {% elif import_type == 'staff' %}
+    <div class="bg-paper border border-line rounded-lg p-4 text-sm text-ink" aria-label="Staff import options">
+      <p>Every new staff account receives a one-time password. Credential slips are shown once after the import.</p>
+    </div>
+    {% endif %}
 
     <dl class="grid grid-cols-2 sm:grid-cols-4 gap-4 border-b border-line pb-5 tabular-nums">
       <div><dt class="text-xs text-ink-muted">Data rows</dt><dd class="mt-1 text-xl font-semibold text-ink">{{ total_rows }}</dd></div>

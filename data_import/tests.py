@@ -1645,3 +1645,609 @@ class ImportConfirmNotifiesAdminsTest(TestCase):
         self.assertEqual(row.channel, NotificationLog.Channel.IN_APP)
         self.assertTrue(row.subject.startswith("Import complete: 1"))
         self.assertEqual(row.url, reverse("data_import:import"))
+
+
+class StudentImporterOptionAndDryRunTests(BaseImportTestCase):
+    """WF-02, WF-04, WF-05 at the importer boundary."""
+
+    def setUp(self):
+        super().setUp()
+        from core.models import Term
+        from fees.models import FeeCategory, FeePrice
+
+        self.term = Term.objects.create(
+            school=self.school,
+            session=self.session,
+            name="First Term",
+            start_date="2025-09-01",
+            end_date="2025-12-15",
+            is_current=True,
+        )
+        self.school_class = SchoolClass.objects.create(
+            school=self.school,
+            name="JSS 1",
+        )
+        self.category = FeeCategory.objects.create(
+            school=self.school,
+            name="Tuition",
+            billing_cycle="PER_TERM",
+            is_compulsory=True,
+        )
+        FeePrice.objects.create(
+            school=self.school,
+            scope=FeePrice.SCOPE_CLASS,
+            school_class=self.school_class,
+            term=self.term,
+            category=self.category,
+            amount=Decimal("54000.00"),
+        )
+
+    def _student_csv(self):
+        return _write_csv(
+            [
+                "first_name",
+                "last_name",
+                "username",
+                "date_of_birth",
+                "gender",
+                "parent_name",
+                "parent_email",
+                "parent_phone",
+                "class_name",
+            ],
+            [
+                {
+                    "first_name": "Jane",
+                    "last_name": "Doe",
+                    "username": "janedoe",
+                    "date_of_birth": "2010-01-15",
+                    "gender": "F",
+                    "parent_name": "Jane Parent",
+                    "parent_email": "parent@example.com",
+                    "parent_phone": "08012345678",
+                    "class_name": "JSS 1",
+                }
+            ],
+        )
+
+    def test_dry_run_rolls_back_writes_and_matches_commit_counts(self):
+        from unittest.mock import patch
+        from fees.models import Invoice
+
+        csv_path = self._student_csv()
+        try:
+            dry_result = StudentImporter(
+                school=self.school, dry_run=True
+            ).import_csv(csv_path)
+
+            self.assertEqual(dry_result["created"], 1)
+            self.assertEqual(dry_result["errors"], [])
+            self.assertEqual(dry_result["credentials"], [])
+            self.assertFalse(Student.objects.filter(school=self.school).exists())
+            self.assertFalse(
+                User.objects.filter(school=self.school, role=Roles.STUDENT).exists()
+            )
+            self.assertFalse(
+                User.objects.filter(school=self.school, role=Roles.PARENT).exists()
+            )
+            self.assertFalse(ClassEnrollment.objects.filter(school=self.school).exists())
+            self.assertFalse(Invoice.objects.filter(school=self.school).exists())
+
+            with patch("fees.generation.notify_invoice_created") as notify:
+                real_result = StudentImporter(
+                    school=self.school
+                ).import_csv(csv_path)
+
+            self.assertEqual(real_result["created"], dry_result["created"])
+            self.assertEqual(real_result["skipped"], dry_result["skipped"])
+            self.assertEqual(real_result["errors"], dry_result["errors"])
+            self.assertNotEqual(real_result["credentials"], [])
+            self.assertEqual(len(real_result["credentials"]), 2)
+
+            student = Student.objects.get(
+                school=self.school, user__username="janedoe"
+            )
+            self.assertTrue(
+                ClassEnrollment.objects.filter(
+                    school=self.school,
+                    student=student,
+                    session=self.session,
+                    is_current=True,
+                ).exists()
+            )
+            invoice = Invoice.objects.get(
+                school=self.school, student=student, term=self.term
+            )
+            self.assertEqual(invoice.total_amount, Decimal("54000.00"))
+            notify.assert_called_once()
+            self.assertEqual(notify.call_args.args[0].pk, invoice.pk)
+
+            roles = set()
+            for slip in real_result["credentials"]:
+                user = slip["user"]
+                password = slip["password"]
+                self.assertEqual(len(password), 8)
+                self.assertTrue(user.check_password(password))
+                self.assertTrue(user.must_change_password)
+                self.assertNotEqual(user.password, password)
+                roles.add(user.role)
+            self.assertEqual(roles, {Roles.STUDENT, Roles.PARENT})
+        finally:
+            os.unlink(csv_path)
+
+    def test_import_without_enrolment_skips_enrolment_and_invoice(self):
+        from fees.models import Invoice
+
+        csv_path = self._student_csv()
+        try:
+            result = StudentImporter(
+                school=self.school,
+                enrol_students=False,
+                generate_invoices=False,
+            ).import_csv(csv_path)
+
+            self.assertEqual(result["created"], 1)
+            student = Student.objects.get(
+                school=self.school, user__username="janedoe"
+            )
+            self.assertFalse(
+                ClassEnrollment.objects.filter(
+                    school=self.school, student=student
+                ).exists()
+            )
+            self.assertFalse(
+                Invoice.objects.filter(school=self.school, student=student).exists()
+            )
+        finally:
+            os.unlink(csv_path)
+
+    def test_import_with_enrolment_and_no_invoice(self):
+        from fees.models import Invoice
+
+        csv_path = self._student_csv()
+        try:
+            result = StudentImporter(
+                school=self.school,
+                enrol_students=True,
+                generate_invoices=False,
+            ).import_csv(csv_path)
+
+            self.assertEqual(result["created"], 1)
+            student = Student.objects.get(
+                school=self.school, user__username="janedoe"
+            )
+            self.assertTrue(
+                ClassEnrollment.objects.filter(
+                    school=self.school,
+                    student=student,
+                    session=self.session,
+                    school_class=self.school_class,
+                    is_current=True,
+                ).exists()
+            )
+            self.assertFalse(
+                Invoice.objects.filter(school=self.school, student=student).exists()
+            )
+        finally:
+            os.unlink(csv_path)
+
+    def test_staff_import_provisions_one_time_password(self):
+        csv_path = _write_csv(
+            ["first_name", "last_name", "username", "email", "phone_number", "role"],
+            [
+                {
+                    "first_name": "Emeka",
+                    "last_name": "Teacher",
+                    "username": "emekat",
+                    "email": "emeka@school.com",
+                    "phone_number": "08011112222",
+                    "role": "TEACHER",
+                }
+            ],
+        )
+        try:
+            dry_result = StaffImporter(
+                school=self.school, dry_run=True
+            ).import_csv(csv_path)
+            self.assertEqual(dry_result["created"], 1)
+            self.assertEqual(dry_result["credentials"], [])
+            self.assertFalse(
+                User.objects.filter(school=self.school, username="emekat").exists()
+            )
+
+            result = StaffImporter(school=self.school).import_csv(csv_path)
+            self.assertEqual(result["created"], 1)
+            self.assertEqual(len(result["credentials"]), 1)
+            slip = result["credentials"][0]
+            user = slip["user"]
+            self.assertEqual(user.username, "emekat")
+            self.assertEqual(len(slip["password"]), 8)
+            self.assertTrue(user.check_password(slip["password"]))
+            self.assertTrue(user.must_change_password)
+            self.assertNotEqual(user.password, slip["password"])
+        finally:
+            os.unlink(csv_path)
+
+
+class StudentImportWebOptionsAndCredentialsTests(BaseImportTestCase):
+    """WF-02, WF-04, WF-05 through the web preview/confirm flow."""
+
+    def setUp(self):
+        super().setUp()
+        from core.models import Term
+        from fees.models import FeeCategory, FeePrice
+
+        self.term = Term.objects.create(
+            school=self.school,
+            session=self.session,
+            name="First Term",
+            start_date="2025-09-01",
+            end_date="2025-12-15",
+            is_current=True,
+        )
+        self.school_class = SchoolClass.objects.create(
+            school=self.school,
+            name="JSS 1",
+        )
+        category = FeeCategory.objects.create(
+            school=self.school,
+            name="Tuition",
+            billing_cycle="PER_TERM",
+            is_compulsory=True,
+        )
+        FeePrice.objects.create(
+            school=self.school,
+            scope=FeePrice.SCOPE_CLASS,
+            school_class=self.school_class,
+            term=self.term,
+            category=category,
+            amount=Decimal("54000.00"),
+        )
+        self.admin = User.objects.create_user(
+            username="student-import-admin",
+            email="admin@example.com",
+            password="testpass123",
+            school=self.school,
+            role=Roles.ADMIN,
+        )
+        self.client.force_login(self.admin)
+
+    def _upload(self, *, enrol=None, invoice=None):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        content = (
+            "first_name,last_name,username,date_of_birth,gender,"
+            "parent_name,parent_email,parent_phone,class_name\n"
+            "Jane,Doe,janedoe,2010-01-15,F,Jane Parent,parent@example.com,"
+            "08012345678,JSS 1\n"
+        )
+        data = {
+            "import_type": "students",
+            "csv_file": SimpleUploadedFile(
+                "students.csv",
+                content.encode("utf-8"),
+                content_type="text/csv",
+            ),
+        }
+        if enrol is not None:
+            data["enrol_students"] = enrol
+        if invoice is not None:
+            data["generate_invoices"] = invoice
+        return data
+
+    def test_import_page_exposes_explicit_student_options(self):
+        response = self.client.get(
+            reverse("data_import:import"),
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context["selected_enrol_students"])
+        self.assertFalse(response.context["selected_generate_invoices"])
+        self.assertContains(response, 'name="enrol_students"')
+        self.assertContains(response, 'name="generate_invoices"')
+
+    def test_preview_does_not_persist_or_store_passwords_then_confirm_shows_slips(self):
+        import json
+        from unittest.mock import patch
+        from fees.models import Invoice
+        from notifications.models import NotificationLog
+
+        preview = self.client.post(
+            reverse("data_import:import"),
+            self._upload(enrol="on", invoice="on"),
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.context["dry_result"]["created"], 1)
+        self.assertContains(preview, "Student options")
+        self.assertContains(preview, "Enrol in current session")
+        self.assertContains(preview, "Yes (2025/2026)")
+        self.assertContains(preview, "Generate current-term invoices")
+        self.assertContains(preview, "Yes (First Term)")
+        self.assertContains(
+            preview,
+            "Primary guardians receive an invoice email when the import completes.",
+        )
+        self.assertFalse(
+            User.objects.filter(
+                school=self.school, role__in=[Roles.STUDENT, Roles.PARENT]
+            ).exists()
+        )
+        self.assertFalse(Student.objects.filter(school=self.school).exists())
+        self.assertFalse(Invoice.objects.filter(school=self.school).exists())
+
+        staged = self.client.session["import_data"]
+        self.assertTrue(staged["enrol_students"])
+        self.assertTrue(staged["generate_invoices"])
+        self.assertTrue(staged["can_confirm"])
+        self.assertFalse(
+            "credential" in json.dumps(staged).lower()
+            or "password" in json.dumps(staged).lower()
+        )
+
+        with patch("fees.generation.notify_invoice_created") as notify:
+            response = self.client.post(
+                reverse("data_import:import_confirm"),
+                HTTP_HOST="localhost",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "New account credentials")
+        self.assertContains(response, "shown once")
+        self.assertContains(response, "janedoe")
+        result = response.context["result"]
+        self.assertEqual(len(result["credentials"]), 2)
+        body = response.content.decode("utf-8")
+        for slip in result["credentials"]:
+            self.assertIn(slip["user"].username, body)
+            self.assertIn(slip["password"], body)
+            self.assertTrue(slip["user"].check_password(slip["password"]))
+            self.assertTrue(slip["user"].must_change_password)
+        self.assertNotIn("import_data", self.client.session)
+
+        invoice = Invoice.objects.get(school=self.school)
+        notify.assert_called_once()
+        self.assertEqual(notify.call_args.args[0].pk, invoice.pk)
+        log = ImportLog.objects.get(school=self.school)
+        self.assertEqual(log.status, ImportLog.Status.COMPLETED)
+        self.assertEqual(log.created_count, 1)
+        serialized_log = json.dumps(log.errors) + log.filename
+        for slip in result["credentials"]:
+            self.assertNotIn(slip["password"], serialized_log)
+        self.assertTrue(
+            NotificationLog.objects.filter(
+                recipient=self.admin,
+                reference=f"import:{log.id}",
+            ).exists()
+        )
+
+    def test_confirm_with_row_errors_logs_completed_with_error_count(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        content = "name,section\nPrimary 1,Primary\n,Primary\n"
+        upload = {
+            "import_type": "classes",
+            "csv_file": SimpleUploadedFile(
+                "classes.csv", content.encode("utf-8"), content_type="text/csv"
+            ),
+        }
+        preview = self.client.post(
+            reverse("data_import:import"), upload, HTTP_HOST="localhost"
+        )
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.context["dry_result"]["created"], 1)
+        self.assertEqual(len(preview.context["dry_result"]["errors"]), 1)
+        self.assertTrue(preview.context["can_confirm"])
+
+        response = self.client.post(
+            reverse("data_import:import_confirm"),
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Import finished with row errors")
+        self.assertContains(response, "The other records were saved.")
+        self.assertTrue(
+            SchoolClass.objects.filter(school=self.school, name="Primary 1").exists()
+        )
+        log = ImportLog.objects.get(school=self.school)
+        self.assertEqual(log.status, ImportLog.Status.COMPLETED)
+        self.assertEqual(log.created_count, 1)
+        self.assertEqual(log.error_count, 1)
+        self.assertEqual(log.errors[0]["row"], 2)
+
+    def test_form_rejects_invoices_without_enrolment(self):
+        response = self.client.post(
+            reverse("data_import:import"),
+            self._upload(invoice="on"),
+            HTTP_HOST="localhost",
+            follow=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(
+            response, "Select student enrolment before generating invoices."
+        )
+        self.assertNotIn("import_data", self.client.session)
+        self.assertFalse(Student.objects.filter(school=self.school).exists())
+
+    def test_preview_and_confirm_respect_explicit_no_invoice_choice(self):
+        from fees.models import Invoice
+
+        preview = self.client.post(
+            reverse("data_import:import"),
+            self._upload(enrol="on"),
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(preview.status_code, 200)
+        self.assertContains(preview, "Enrol in current session")
+        self.assertContains(preview, "Generate current-term invoices")
+        self.assertContains(preview, "No")
+        staged = self.client.session["import_data"]
+        self.assertTrue(staged["enrol_students"])
+        self.assertFalse(staged["generate_invoices"])
+
+        response = self.client.post(
+            reverse("data_import:import_confirm"),
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Enrolment: <strong class=\"font-semibold\">Yes</strong>")
+        self.assertContains(response, "invoices: <strong class=\"font-semibold\">No</strong>")
+        student = Student.objects.get(
+            school=self.school, user__username="janedoe"
+        )
+        self.assertTrue(
+            ClassEnrollment.objects.filter(
+                school=self.school, student=student, session=self.session
+            ).exists()
+        )
+        self.assertFalse(
+            Invoice.objects.filter(school=self.school, student=student).exists()
+        )
+
+
+class ImportFailureHandlingTests(BaseImportTestCase):
+    """WF-03: per-row isolation, terminal logs and sanitized failures."""
+
+    def setUp(self):
+        super().setUp()
+        self.admin = User.objects.create_user(
+            username="failure-import-admin",
+            email="failure-admin@example.com",
+            password="testpass123",
+            school=self.school,
+            role=Roles.ADMIN,
+        )
+        self.client.force_login(self.admin)
+
+    def test_importer_continues_after_unexpected_row_failure_with_sanitized_error(self):
+        from unittest.mock import patch
+
+        csv_path = _write_csv(
+            ["name", "section"],
+            [
+                {"name": "Primary 1", "section": "Primary"},
+                {"name": "Primary 2", "section": "Primary"},
+            ],
+        )
+        original_create = SchoolClass.objects.create
+        calls = {"count": 0}
+
+        def flaky_create(*args, **kwargs):
+            calls["count"] += 1
+            if calls["count"] == 2:
+                raise RuntimeError("sensitive database detail")
+            return original_create(*args, **kwargs)
+
+        try:
+            with patch.object(
+                SchoolClass.objects, "create", side_effect=flaky_create
+            ):
+                with self.assertLogs("data_import.importers", level="ERROR"):
+                    result = ClassImporter(school=self.school).import_csv(csv_path)
+
+            self.assertEqual(result["created"], 1)
+            self.assertEqual(len(result["errors"]), 1)
+            self.assertEqual(result["errors"][0]["row"], 2)
+            self.assertEqual(
+                result["errors"][0]["message"],
+                "Could not save this row. Check the values and try again.",
+            )
+            self.assertNotIn("sensitive", result["errors"][0]["message"])
+            self.assertTrue(
+                SchoolClass.objects.filter(
+                    school=self.school, name="Primary 1"
+                ).exists()
+            )
+            self.assertFalse(
+                SchoolClass.objects.filter(
+                    school=self.school, name="Primary 2"
+                ).exists()
+            )
+        finally:
+            os.unlink(csv_path)
+
+    def test_confirm_fatal_failure_rolls_back_and_writes_failed_log_and_notifies(self):
+        from unittest.mock import patch
+        from data_import.importers import ClassImporter
+        from notifications.models import NotificationLog
+
+        def exploding_import_csv(importer, file_path):
+            SchoolClass.objects.create(
+                school=importer.school,
+                name="Ghost Class",
+            )
+            raise RuntimeError("sensitive failure detail")
+
+        session = self.client.session
+        session["import_data"] = {
+            "type": "classes",
+            "filename": "classes.csv",
+            "rows": [{"name": "New Class", "section": ""}],
+            "school_id": self.school.pk,
+            "can_confirm": True,
+        }
+        session.save()
+
+        with patch.object(ClassImporter, "import_csv", new=exploding_import_csv):
+            with self.assertLogs("data_import.views", level="ERROR"):
+                response = self.client.post(
+                    reverse("data_import:import_confirm"),
+                    HTTP_HOST="localhost",
+                )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Import failed")
+        self.assertContains(response, "No records from this file were saved.")
+        self.assertFalse(
+            SchoolClass.objects.filter(school=self.school, name="Ghost Class").exists()
+        )
+        log = ImportLog.objects.get(school=self.school)
+        self.assertEqual(log.status, ImportLog.Status.FAILED)
+        self.assertEqual(log.created_count, 0)
+        self.assertEqual(log.error_count, 1)
+        self.assertNotIn("sensitive", str(log.errors))
+        self.assertContains(response, log.filename)
+        self.assertTrue(
+            NotificationLog.objects.filter(
+                recipient=self.admin,
+                reference=f"import:{log.id}",
+                subject__startswith="Import failed:",
+            ).exists()
+        )
+
+    def test_management_command_failure_writes_failed_log(self):
+        from unittest.mock import patch
+        from django.core.management.base import CommandError
+        from notifications.models import NotificationLog
+
+        csv_path = _write_csv(
+            ["name", "section"],
+            [{"name": "Primary 1", "section": "Primary"}],
+        )
+        try:
+            with patch.object(
+                ClassImporter,
+                "import_csv",
+                side_effect=RuntimeError("sensitive failure detail"),
+            ):
+                with self.assertRaises(CommandError):
+                    call_command(
+                        "import_data",
+                        file=csv_path,
+                        type="classes",
+                        school="test-school",
+                    )
+
+            log = ImportLog.objects.get(school=self.school)
+            self.assertEqual(log.status, ImportLog.Status.FAILED)
+            self.assertEqual(log.error_count, 1)
+            self.assertNotIn("sensitive", str(log.errors))
+            self.assertTrue(
+                NotificationLog.objects.filter(
+                    recipient=self.admin,
+                    reference=f"import:{log.id}",
+                    subject__startswith="Import failed:",
+                ).exists()
+            )
+        finally:
+            os.unlink(csv_path)

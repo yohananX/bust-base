@@ -58,7 +58,26 @@
           </div>
 
           <p id="import-type-help" class="text-sm leading-relaxed text-ink-muted">Choose an import type to see what your file needs.</p>
-          <noscript><p class="text-sm text-ink-muted">Session selection applies only to subjects. Guardian information is optional for students.</p></noscript>
+          <noscript><p class="text-sm text-ink-muted">Session selection applies only to subjects. Student options apply only to students. Guardian information is optional for students.</p></noscript>
+
+          <fieldset id="student-options-field" class="border border-line rounded-xl bg-paper p-4 sm:p-5 space-y-4">
+            <legend class="px-1 text-sm font-semibold text-ink">Student import options</legend>
+            <div class="flex items-start gap-3">
+              <input type="checkbox" id="enrol_students" name="enrol_students" class="mt-1 h-4 w-4 rounded border-line-strong text-primary focus:ring-primary" {% if selected_enrol_students %}checked{% endif %}>
+              <label for="enrol_students" class="min-w-0 text-sm text-ink">
+                <span class="block font-medium">Enrol students in their class for the current session</span>
+                <span class="mt-1 block text-xs leading-relaxed text-ink-muted">Uses the class named in each row. Students without a class are still created.</span>
+              </label>
+            </div>
+            <div class="flex items-start gap-3">
+              <input type="checkbox" id="generate_invoices" name="generate_invoices" class="mt-1 h-4 w-4 rounded border-line-strong text-primary focus:ring-primary" {% if selected_generate_invoices %}checked{% endif %}>
+              <label for="generate_invoices" class="min-w-0 text-sm text-ink">
+                <span class="block font-medium">Generate current-term invoices for enrolled students</span>
+                <span class="mt-1 block text-xs leading-relaxed text-ink-muted">Requires enrolment. Sends an invoice email to each primary guardian when the import completes.</span>
+              </label>
+            </div>
+            <p class="text-xs leading-relaxed text-ink-muted">Every new student, guardian and staff account receives a one-time password. Credential slips are shown once after the import; users set their own password on first login.</p>
+          </fieldset>
 
           <div>
             <label for="csv_file" class="block text-sm font-medium text-ink mb-2">CSV file</label>

@@ -1,8 +1,8 @@
 {% extends 'school_admin/base_admin.html' %}
 {% load static %}
 
-{% block title %}Delete Staff — School Admin{% endblock %}
-{% block page_header %}Delete Staff Member{% endblock %}
+{% block title %}Deactivate Staff — School Admin{% endblock %}
+{% block page_header %}Deactivate Staff Member{% endblock %}
 
 {% block content %}
 <div class="max-w-lg mx-auto">
@@ -11,10 +11,10 @@
       <i data-lucide="alert-triangle" class="w-7 h-7 text-red-600"></i>
     </div>
 
-    <h2 class="text-lg font-semibold text-ink mb-2">Delete Staff Member</h2>
+    <h2 class="text-lg font-semibold text-ink mb-2">Deactivate Staff Member</h2>
     <p class="text-sm text-ink-muted mb-6">
-      Are you sure you want to permanently delete <strong>{{ staff_user.get_full_name|default:staff_user.username }}</strong>?
-      This action cannot be undone.
+      Deactivate <strong>{{ staff_user.get_full_name|default:staff_user.username }}</strong>?
+      The account can no longer sign in, but academic and payroll history are preserved.
     </p>
 
     <div class="bg-surface-muted rounded-xl p-4 text-left text-sm mb-6 space-y-1.5 border border-line">
@@ -29,7 +29,7 @@
     <div class="bg-amber-50 border border-amber-100 rounded-xl p-3.5 text-left text-sm text-amber-800 mb-6">
       <p class="font-semibold mb-1 flex items-center gap-1.5">
         <i data-lucide="info" class="w-4 h-4"></i>
-        This user has related records that will also be deleted:
+        This user has related records that will be preserved:
       </p>
       <ul class="list-disc list-inside space-y-0.5">
         {% if related.teacher_assignments %}<li>{{ related.teacher_assignments }} teacher assignment(s)</li>{% endif %}
@@ -37,6 +37,10 @@
         {% if related.notifications %}<li>{{ related.notifications }} notification(s)</li>{% endif %}
         {% if related.procurements %}<li>{{ related.procurements }} procurement(s)</li>{% endif %}
         {% if related.inventory_transactions %}<li>{{ related.inventory_transactions }} inventory transaction(s)</li>{% endif %}
+        {% if related.staff_profiles %}<li>{{ related.staff_profiles }} staff payroll profile(s)</li>{% endif %}
+        {% if related.payslips %}<li>{{ related.payslips }} payslip(s)</li>{% endif %}
+        {% if related.payroll_runs %}<li>{{ related.payroll_runs }} payroll run(s) generated</li>{% endif %}
+        {% if related.salary_disbursements %}<li>{{ related.salary_disbursements }} salary disbursement(s)</li>{% endif %}
       </ul>
     </div>
     {% endif %}
@@ -45,7 +49,7 @@
       <a href="{% url 'school_admin:staff_list' %}" class="px-4 py-2.5 bg-surface border border-line rounded-xl text-sm font-medium text-ink-muted hover:bg-surface-muted transition-colors">Cancel</a>
       <form method="post" class="inline">
         {% csrf_token %}
-        <button type="submit" class="px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white text-sm font-medium rounded-xl transition-colors ">Confirm Delete</button>
+        <button type="submit" class="px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white text-sm font-medium rounded-xl transition-colors ">Confirm Deactivation</button>
       </form>
     </div>
   </div>

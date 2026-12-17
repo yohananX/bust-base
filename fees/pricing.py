@@ -105,7 +105,15 @@ def _get_active_override(school, student, category):
     ).first()
 
 
-def _resolve_from_feeprice(school, school_class, term, student_type='ALL', student=None, session=None):
+def _resolve_from_feeprice(
+    school,
+    school_class,
+    term,
+    student_type='ALL',
+    student=None,
+    session=None,
+    exclude_invoice_id=None,
+):
     """Resolve prices from FeePrice model with the two-stage precedence."""
     if not school_class:
         return []
@@ -179,7 +187,12 @@ def _resolve_from_feeprice(school, school_class, term, student_type='ALL', stude
         for fp in combined:
             category = fp.category
             if category.billing_cycle == 'ONE_TIME':
-                if _is_one_time_already_billed(student, category, session):
+                if _is_one_time_already_billed(
+                    student,
+                    category,
+                    session,
+                    exclude_invoice_id=exclude_invoice_id,
+                ):
                     continue
             filtered.append(fp)
         combined = filtered
@@ -199,7 +212,15 @@ def _apply_christmas_fee_gate(school, term, prices):
     return [fp for fp in prices if fp.category.name != CHRISTMAS_FEE]
 
 
-def resolve_prices(school, school_class, term, student_type='ALL', student=None, session=None):
+def resolve_prices(
+    school,
+    school_class,
+    term,
+    student_type='ALL',
+    student=None,
+    session=None,
+    exclude_invoice_id=None,
+):
     """Resolve applicable fee prices for a class + term.
 
     Queries the FeePrice model only (FeeStructure has been dropped).
@@ -212,6 +233,7 @@ def resolve_prices(school, school_class, term, student_type='ALL', student=None,
         student_type=student_type,
         student=student,
         session=session,
+        exclude_invoice_id=exclude_invoice_id,
     )
 
 

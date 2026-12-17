@@ -6,6 +6,9 @@
   const type = document.getElementById('import_type');
   const session = document.getElementById('academic_session_id');
   const sessionField = document.getElementById('subject-session-field');
+  const studentOptions = document.getElementById('student-options-field');
+  const enrol = document.getElementById('enrol_students');
+  const invoice = document.getElementById('generate_invoices');
   const file = document.getElementById('csv_file');
   const fileMeta = document.getElementById('file-meta');
   const help = document.getElementById('import-type-help');
@@ -15,7 +18,7 @@
   const hints = {
     classes: 'Classes are linked to existing academic stages. Blank or unknown sections are left unclassified for review.',
     subjects: 'Classes must already be offered in the chosen session. Select the session once here, instead of repeating it in your CSV.',
-    students: 'Guardian information is optional. Leave those columns blank if the details are not available yet. Any class names must already exist.',
+    students: 'Guardian information is optional. Leave those columns blank if the details are not available yet. Any class names must already exist. Choose whether to enrol students and generate invoices before previewing.',
     staff: 'Import teacher or administrator accounts. Use TEACHER or ADMIN for the role; a blank role defaults to TEACHER.'
   };
 
@@ -27,12 +30,29 @@
     });
   }
 
+  function updateInvoice() {
+    if (!invoice) return;
+    const students = type.value === 'students';
+    if (students && enrol && !enrol.checked) {
+      invoice.checked = false;
+      invoice.disabled = true;
+    } else {
+      invoice.disabled = !students;
+    }
+  }
+
   function updateType() {
     const subjects = type.value === 'subjects';
+    const students = type.value === 'students';
     form.dataset.enhanced = 'true';
     form.dataset.subject = String(subjects);
     sessionField.hidden = !subjects;
     session.disabled = !subjects;
+    if (studentOptions) {
+      studentOptions.hidden = !students;
+      if (enrol) enrol.disabled = !students;
+      updateInvoice();
+    }
     help.textContent = hints[type.value] || 'Choose an import type to see what your file needs.';
   }
 
@@ -52,6 +72,8 @@
 
   type.addEventListener('change', function () { clearPreview(); updateType(); });
   session.addEventListener('change', clearPreview);
+  if (enrol) enrol.addEventListener('change', function () { updateInvoice(); clearPreview(); });
+  if (invoice) invoice.addEventListener('change', clearPreview);
   file.addEventListener('change', function () {
     clearPreview();
     const chosen = file.files[0];

@@ -561,3 +561,199 @@ class CheckoutGroupedExtrasTest(BasePaymentManagementTest):
         for items in co.grouped_extras.values():
             all_items.extend(items)
         self.assertEqual(len(all_items), len(co.extras))
+
+
+class InvoiceGenerationAtomicityTest(BasePaymentManagementTest):
+    """GEN-01: invoice creation is atomic, duplicate-safe and totals its lines."""
+
+    def setUp(self):
+        super().setUp()
+        from fees.models import FeeCategory, FeePrice
+
+        self.tuition = FeeCategory.objects.create(
+            school=self.school,
+            name="Tuition",
+            is_compulsory=True,
+            billing_cycle="PER_TERM",
+            student_type="ALL",
+        )
+        FeePrice.objects.create(
+            school=self.school,
+            scope=FeePrice.SCOPE_CLASS,
+            school_class=self.school_class,
+            term=self.term,
+            category=self.tuition,
+            amount=Decimal("2000.00"),
+        )
+        self.books = FeeCategory.objects.create(
+            school=self.school,
+            name="Books",
+            is_compulsory=True,
+            billing_cycle="PER_TERM",
+            student_type="ALL",
+        )
+        FeePrice.objects.create(
+            school=self.school,
+            scope=FeePrice.SCOPE_CLASS,
+            school_class=self.school_class,
+            term=self.term,
+            category=self.books,
+            amount=Decimal("1500.00"),
+        )
+
+    def test_total_amount_matches_line_items(self):
+        invoice = generate_invoice_for_student(
+            self.student, self.term, notify_guardian=False
+        )
+        self.assertIsNotNone(invoice)
+        invoice.refresh_from_db()
+        self.assertEqual(invoice.total_amount, Decimal("3500.00"))
+        self.assertEqual(invoice.line_items.count(), 2)
+        self.assertEqual(
+            sum(item.amount for item in invoice.line_items.all()),
+            invoice.total_amount,
+        )
+
+    def test_duplicate_invoice_integrity_error_returns_none(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from fees.models import Invoice
+
+        existing = Invoice.objects.create(
+            school=self.school,
+            student=self.student,
+            term=self.term,
+            total_amount=Decimal("0.00"),
+        )
+        real_manager = Invoice.objects
+        fake_manager = SimpleNamespace(
+            filter=lambda *args, **kwargs: SimpleNamespace(exists=lambda: False),
+            create=real_manager.create,
+        )
+        with patch("fees.generation.Invoice.objects", fake_manager):
+            result = generate_invoice_for_student(
+                self.student, self.term, notify_guardian=False
+            )
+
+        self.assertIsNone(result)
+        self.assertEqual(
+            Invoice.objects.filter(student=self.student, term=self.term).count(), 1
+        )
+        self.assertEqual(existing.line_items.count(), 0)
+
+    def test_line_item_failure_rolls_back_invoice_and_lines(self):
+        from unittest.mock import patch
+        from django.db import IntegrityError
+        from fees.models import Invoice, InvoiceLineItem
+
+        original_create = InvoiceLineItem.objects.create
+        call_count = {"value": 0}
+
+        def flaky_create(*args, **kwargs):
+            call_count["value"] += 1
+            if call_count["value"] == 2:
+                raise IntegrityError("simulated line failure")
+            return original_create(*args, **kwargs)
+
+        with patch.object(
+            InvoiceLineItem.objects, "create", side_effect=flaky_create
+        ):
+            result = generate_invoice_for_student(
+                self.student, self.term, notify_guardian=False
+            )
+
+        self.assertIsNone(result)
+        self.assertFalse(
+            Invoice.objects.filter(student=self.student, term=self.term).exists()
+        )
+        self.assertFalse(
+            InvoiceLineItem.objects.filter(invoice__student=self.student).exists()
+        )
+
+
+class SyncClassInvoicesOneTimeTest(BasePaymentManagementTest):
+    """GEN-02: re-pricing keeps the invoice's own ONE_TIME charges."""
+
+    def setUp(self):
+        super().setUp()
+        from fees.models import FeeCategory, FeePrice
+
+        self.registration = FeeCategory.objects.create(
+            school=self.school,
+            name="Registration",
+            is_compulsory=True,
+            billing_cycle="ONE_TIME",
+            student_type="ALL",
+        )
+        FeePrice.objects.create(
+            school=self.school,
+            scope=FeePrice.SCOPE_CLASS,
+            school_class=self.school_class,
+            term=self.term,
+            category=self.registration,
+            amount=Decimal("5000.00"),
+        )
+        self.tuition = FeeCategory.objects.create(
+            school=self.school,
+            name="Tuition",
+            is_compulsory=True,
+            billing_cycle="PER_TERM",
+            student_type="ALL",
+        )
+        FeePrice.objects.create(
+            school=self.school,
+            scope=FeePrice.SCOPE_CLASS,
+            school_class=self.school_class,
+            term=self.term,
+            category=self.tuition,
+            amount=Decimal("25000.00"),
+        )
+
+    def test_sync_keeps_one_time_charge_on_same_invoice(self):
+        from fees.models import Invoice
+
+        invoice = generate_invoice_for_student(
+            self.student, self.term, notify_guardian=False
+        )
+        self.assertIsNotNone(invoice)
+        self.assertEqual(invoice.total_amount, Decimal("30000.00"))
+        self.assertEqual(invoice.line_items.count(), 2)
+
+        updated = sync_class_invoices(self.school_class, self.term)
+
+        self.assertEqual(updated, 1)
+        invoice.refresh_from_db()
+        self.assertEqual(invoice.total_amount, Decimal("30000.00"))
+        self.assertEqual(invoice.line_items.count(), 2)
+        self.assertEqual(
+            set(invoice.line_items.values_list("category_id", flat=True)),
+            {self.registration.pk, self.tuition.pk},
+        )
+
+    def test_one_time_charge_is_not_carried_to_later_term_invoice(self):
+        from fees.models import FeePrice
+
+        first_invoice = generate_invoice_for_student(
+            self.student, self.term, notify_guardian=False
+        )
+        self.assertIsNotNone(first_invoice)
+        FeePrice.objects.create(
+            school=self.school,
+            scope=FeePrice.SCOPE_CLASS,
+            school_class=self.school_class,
+            term=self.next_term,
+            category=self.registration,
+            amount=Decimal("5000.00"),
+        )
+
+        next_invoice = generate_invoice_for_student(
+            self.student, self.next_term, notify_guardian=False
+        )
+
+        self.assertIsNotNone(next_invoice)
+        next_invoice.refresh_from_db()
+        self.assertEqual(
+            set(next_invoice.line_items.values_list("category_id", flat=True)),
+            {self.tuition.pk},
+        )
+        self.assertEqual(next_invoice.total_amount, Decimal("25000.00"))

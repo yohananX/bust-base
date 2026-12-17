@@ -1,13 +1,17 @@
 <section class="bg-surface border border-line rounded-xl min-w-0 overflow-hidden" aria-labelledby="result-title" data-import-state="complete">
   <div class="px-5 py-5 sm:px-6 border-b border-line flex items-start gap-3">
-    <span class="p-2 rounded-full shrink-0 {% if result.errors %}bg-warning-tint text-warning{% else %}bg-success-tint text-success{% endif %}"><i data-lucide="{% if result.errors %}circle-alert{% else %}circle-check{% endif %}" class="w-5 h-5" aria-hidden="true"></i></span>
+    <span class="p-2 rounded-full shrink-0 {% if log.status == 'failed' %}bg-danger-tint text-danger{% elif result.errors %}bg-warning-tint text-warning{% else %}bg-success-tint text-success{% endif %}"><i data-lucide="{% if log.status == 'failed' or result.errors %}circle-alert{% else %}circle-check{% endif %}" class="w-5 h-5" aria-hidden="true"></i></span>
     <div class="min-w-0">
-      <h2 id="result-title" class="text-lg font-display font-semibold text-ink" tabindex="-1" data-import-focus>{% if result.errors %}Import finished with row errors{% elif result.created %}Import complete{% else %}No new records imported{% endif %}</h2>
+      <h2 id="result-title" class="text-lg font-display font-semibold text-ink" tabindex="-1" data-import-focus>{% if log.status == 'failed' %}Import failed — nothing was saved{% elif result.errors %}Import finished with row errors{% elif result.created %}Import complete{% else %}No new records imported{% endif %}</h2>
       <p class="mt-1 text-sm text-ink-muted break-words">{{ log.filename }} <span aria-hidden="true">·</span> {{ log.imported_at|date:"d M Y, H:i" }}</p>
     </div>
   </div>
   <div class="p-5 sm:p-6 space-y-5">
-    <p class="text-sm text-ink">{{ result.created }} new record{{ result.created|pluralize }} added. {{ result.skipped }} existing record{{ result.skipped|pluralize }} skipped.{% if academic_session %} Default subject session: <strong class="font-semibold">{{ academic_session.name }}</strong>.{% endif %}</p>
+    {% if log.status == 'failed' %}
+    <p class="text-sm text-ink">No records from this file were saved. Fix the problem and upload the file again.</p>
+    {% else %}
+    <p class="text-sm text-ink">{{ result.created }} new record{{ result.created|pluralize }} added. {{ result.skipped }} existing record{{ result.skipped|pluralize }} skipped.{% if academic_session %} Default subject session: <strong class="font-semibold">{{ academic_session.name }}</strong>.{% endif %}{% if import_type == 'students' %} Enrolment: <strong class="font-semibold">{% if enrol_students %}Yes{% else %}No{% endif %}</strong>; invoices: <strong class="font-semibold">{% if generate_invoices %}Yes{% else %}No{% endif %}</strong>.{% endif %}</p>
+    {% endif %}
     <dl class="grid grid-cols-2 sm:grid-cols-4 gap-4 tabular-nums">
       <div><dt class="text-xs text-ink-muted">Rows processed</dt><dd class="mt-1 text-xl font-semibold text-ink">{{ result.total }}</dd></div>
       <div><dt class="text-xs text-ink-muted">Created</dt><dd class="mt-1 text-xl font-semibold text-success">{{ result.created }}</dd></div>
@@ -16,9 +20,33 @@
     </dl>
     {% if result.errors %}
     <div class="bg-danger-tint border border-danger/20 rounded-lg p-4">
-      <h3 class="text-sm font-semibold text-danger">{{ result.errors|length }} row{{ result.errors|pluralize }} could not be imported</h3>
-      <p class="mt-2 text-xs leading-relaxed text-danger">The other records were saved. Correct these rows and upload them again.</p>
+      <h3 class="text-sm font-semibold text-danger">{% if log.status == 'failed' %}The import could not finish{% else %}{{ result.errors|length }} row{{ result.errors|pluralize }} could not be imported{% endif %}</h3>
+      <p class="mt-2 text-xs leading-relaxed text-danger">{% if log.status == 'failed' %}Nothing from this file was saved. Upload it again once the problem is resolved.{% else %}The other records were saved. Correct these rows and upload them again.{% endif %}</p>
       <ul class="mt-3 space-y-2 max-h-60 overflow-y-auto" aria-label="Import row errors">{% for error in result.errors %}<li class="flex items-start gap-3 text-xs leading-relaxed text-danger"><span class="font-semibold shrink-0">Row {{ error.row }}</span><span class="min-w-0 break-words">{{ error.message }}</span></li>{% endfor %}</ul>
+    </div>
+    {% endif %}
+    {% if result.credentials %}
+    <div class="import-credentials border border-line rounded-lg p-4 space-y-4" id="import-credentials">
+      <div class="import-credential-toolbar flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 class="text-sm font-semibold text-ink">New account credentials</h3>
+          <p class="mt-1 text-xs leading-relaxed text-ink-muted">These one-time passwords are shown once and are not stored. Print or hand out the slips now; users are asked to set their own password on first login.</p>
+        </div>
+        <button type="button" class="import-button import-button-secondary import-credential-print" onclick="window.print()"><i data-lucide="printer" class="w-4 h-4" aria-hidden="true"></i>Print credentials</button>
+      </div>
+      <div class="import-credential-grid">
+        {% for slip in result.credentials %}
+        <article class="import-credential-card">
+          <p class="text-xs font-semibold uppercase tracking-wide text-primary">{{ request.school.name }}</p>
+          <p class="mt-1 text-sm font-semibold text-ink break-words">{{ slip.user.get_full_name|default:slip.user.username }}</p>
+          <dl class="mt-2 space-y-2 text-xs">
+            <div><dt class="font-semibold uppercase tracking-wide text-ink-muted">Username</dt><dd class="import-credential-value">{{ slip.user.username }}</dd></div>
+            <div><dt class="font-semibold uppercase tracking-wide text-ink-muted">Password</dt><dd class="import-credential-value import-credential-password" data-password="{{ slip.password }}">{{ slip.password }}</dd></div>
+          </dl>
+          <p class="mt-2 text-xs text-ink-muted">First login: you'll be asked to set your own password.</p>
+        </article>
+        {% endfor %}
+      </div>
     </div>
     {% endif %}
   </div>

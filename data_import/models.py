@@ -15,7 +15,17 @@ class ImportLog(TenantScopedModel):
         ('staff', 'Staff'),
     ]
 
+    class Status(models.TextChoices):
+        COMPLETED = 'completed', _('Completed')
+        FAILED = 'failed', _('Failed')
+
     import_type = models.CharField(max_length=20, choices=IMPORT_TYPES, verbose_name=_('import type'))
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.COMPLETED,
+        verbose_name=_('status'),
+    )
     filename = models.CharField(max_length=255, verbose_name=_('filename'))
     total_rows = models.PositiveIntegerField(default=0, verbose_name=_('total rows'))
     created_count = models.PositiveIntegerField(default=0, verbose_name=_('created count'))

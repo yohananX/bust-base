@@ -40,6 +40,36 @@ def generate_password(length=10):
     return ''.join(secrets.choice(alphabet) for _ in range(length))
 
 
+def provision_one_time_password(user, length=8):
+    """Assign a fresh one-time password and force a change on first login.
+
+    Returns the plaintext password once for the caller to surface to the
+    administrator; it is never stored in the database or logs.
+    """
+    password = generate_password(length)
+    user.set_password(password)
+    user.must_change_password = True
+    return password
+
+
+def provision_account(*, username, password_length=8, **fields):
+    """Create an account with a generated one-time password.
+
+    Returns ``(user, password)``; the plaintext password is meant to be
+    shown once on a credential slip and never persisted.
+    """
+    from accounts.models import User
+
+    password = generate_password(password_length)
+    fields["must_change_password"] = True
+    user = User.objects.create_user(
+        username=username,
+        password=password,
+        **fields,
+    )
+    return user, password
+
+
 def parse_full_name(full_name):
     """Split a full name into (first, middle, last) parts.
 
