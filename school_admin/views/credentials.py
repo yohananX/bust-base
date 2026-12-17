@@ -1,9 +1,9 @@
 """Credential slip views for school admin portal.
 
 Printable onboarding cards (username + one-time password) for newly
-created or batch-reset users. Raw passwords live ONLY in the session,
-keyed by user pk (`credential_slip_<pk>`), and are never persisted
-to the database, files, or logs.
+created or batch-reset users. Raw passwords are rendered once in the
+response to the action that generated them and are never persisted to
+the session store, database, files, or logs.
 """
 from django.contrib import messages
 from django.db import transaction
@@ -14,37 +14,21 @@ from accounts.mixins import RoleRequiredMixin
 from accounts.models import Roles, User
 from accounts.utils import generate_password
 
-
-def _session_key(pk):
-    return f'credential_slip_{pk}'
-
-
-def _clear_slip_keys(session):
-    """Remove every credential-slip key from the session."""
-    for key in [k for k in session.keys() if k.startswith('credential_slip_')]:
-        del session[key]
-
-
-def store_credential_slip(session, pk, password):
-    """Store a one-time password in the session for the credential slip."""
-    session[_session_key(pk)] = password
-    session.modified = True
+SLIP_TEMPLATE = 'school_admin/credential_batch_print.html'
 
 
 class CredentialSlipView(RoleRequiredMixin, View):
-    """Show the printable credential slip for a single user."""
+    """Show the printable credential slip for a single user.
+
+    Slips are single-use and only ever rendered in the response that
+    generated them, so a later GET has nothing left to display.
+    """
 
     allowed_roles = [Roles.ADMIN]
 
     def get(self, request, pk):
-        user = get_object_or_404(User, school=request.school, pk=pk)
-        # Pop the key so a refresh (or a later visit) shows the expired state.
-        raw_password = request.session.pop(_session_key(pk), None)
-        slips = []
-        if raw_password is not None:
-            slips = [{'user': user, 'password': raw_password}]
-        # Reuse the same printable layout as the batch print page.
-        return render(request, 'school_admin/credential_batch_print.html', {'slips': slips})
+        get_object_or_404(User, school=request.school, pk=pk)
+        return render(request, SLIP_TEMPLATE, {'slips': []})
 
 
 class CredentialBatchView(RoleRequiredMixin, View):
@@ -77,10 +61,6 @@ class CredentialBatchView(RoleRequiredMixin, View):
             messages.warning(request, f'No {label} found in this school.')
             return redirect('school_admin:credential_batch')
 
-        # Drop stale slips from previous batches so the print page only
-        # shows cards for the group we just reset.
-        _clear_slip_keys(request.session)
-
         # Bulk password generation: hash with the cheap MD5 hasher and
         # write one UPDATE. PBKDF2 is deliberately slow (~0.3s per hash),
         # so hashing 400 students with it takes minutes. Django rehashes to
@@ -95,33 +75,21 @@ class CredentialBatchView(RoleRequiredMixin, View):
                 pairs.append((user, raw_password))
             User.objects.bulk_update(users, ['password', 'must_change_password'])
 
-        for user, raw_password in pairs:
-            request.session[_session_key(user.pk)] = raw_password
-
+        slips = [
+            {'user': user, 'password': raw_password}
+            for user, raw_password in pairs
+        ]
         messages.success(request, f'Generated new passwords for {len(users)} {label}.')
-        return redirect('school_admin:credential_batch_print')
+        return render(request, SLIP_TEMPLATE, {'slips': slips})
 
 
 class CredentialBatchPrintView(RoleRequiredMixin, View):
-    """Print page: one card per user whose session key exists."""
+    """Print page: slips are rendered once and never left in the session."""
 
     allowed_roles = [Roles.ADMIN]
 
     def get(self, request):
-        school = request.school
-        users = User.objects.filter(
-            school=school,
-            role__in=[Roles.TEACHER, Roles.STUDENT],
-        ).order_by('role', 'last_name', 'first_name')
-
-        slips = []
-        for user in users:
-            raw_password = request.session.get(_session_key(user.pk))
-            if raw_password is not None:
-                slips.append({'user': user, 'password': raw_password})
-
-        context = {'slips': slips}
-        return render(request, 'school_admin/credential_batch_print.html', context)
+        return render(request, SLIP_TEMPLATE, {'slips': []})
 
 
 class CredentialSingleResetView(RoleRequiredMixin, View):
@@ -140,12 +108,10 @@ class CredentialSingleResetView(RoleRequiredMixin, View):
         user.set_password(raw_password)
         user.must_change_password = True
         user.save(update_fields=['password', 'must_change_password'])
-        # Drop stale slips so the print page only shows this card.
-        _clear_slip_keys(request.session)
-        request.session[_session_key(user.pk)] = raw_password
         name = user.get_full_name() or user.username
         messages.success(request, f'Password has been changed for {name}.')
-        return redirect('school_admin:credential_slip', pk=user.pk)
+        slips = [{'user': user, 'password': raw_password}]
+        return render(request, SLIP_TEMPLATE, {'slips': slips})
 
 
 class CredentialMemberConfirmView(RoleRequiredMixin, View):

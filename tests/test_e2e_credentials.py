@@ -91,12 +91,14 @@ class CredentialEndToEndTest(TestCase):
     def test_batch_generated_password_works_for_login(self):
         """Batch generate passwords -> parse from print page -> login -> forced change."""
 
-        # Step 1: Admin POSTs to credential_batch with group=students
+        # Step 1: Admin POSTs to credential_batch with group=students.
+        # Slips are rendered once in the response and never persisted.
         resp = self.client.post(
             reverse('school_admin:credential_batch'), {'group': 'students'}
         )
-        self.assertEqual(resp.status_code, 302)
-        self.assertRedirects(resp, reverse('school_admin:credential_batch_print'))
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, self.student1_user.username)
+        self.assertContains(resp, self.student2_user.username)
 
         # All student users must have must_change_password=True
         self.student1_user.refresh_from_db()
@@ -104,14 +106,13 @@ class CredentialEndToEndTest(TestCase):
         self.assertTrue(self.student1_user.must_change_password)
         self.assertTrue(self.student2_user.must_change_password)
 
-        # Step 2: Admin GETs credential_batch_print -> slips visible
-        print_resp = self.client.get(reverse('school_admin:credential_batch_print'))
-        self.assertEqual(print_resp.status_code, 200)
-        self.assertContains(print_resp, self.student1_user.username)
-        self.assertContains(print_resp, self.student2_user.username)
+        # A later GET of the print page must not re-expose the slips.
+        later_resp = self.client.get(reverse('school_admin:credential_batch_print'))
+        self.assertEqual(later_resp.status_code, 200)
+        self.assertNotContains(later_resp, 'data-password=')
 
-        # Step 3: Extract ONE student password from the HTML
-        raw_password = self._extract_password_from_html(print_resp.content.decode())
+        # Step 2: Extract ONE student password from the response HTML
+        raw_password = self._extract_password_from_html(resp.content.decode())
 
         # Step 4: Logout admin, login as that student with generated password
         self.client.logout()
@@ -131,8 +132,8 @@ class CredentialEndToEndTest(TestCase):
             reverse('forced_password_change'),
             {
                 'current_password': raw_password,
-                'new_password': 'newsecure123',
-                'confirm_password': 'newsecure123',
+                'new_password': 'Purple-Mountain-2026',
+                'confirm_password': 'Purple-Mountain-2026',
             },
         )
         self.assertEqual(change_resp.status_code, 302)
@@ -150,34 +151,32 @@ class CredentialEndToEndTest(TestCase):
         self.client.logout()
         login_again = self.client.post(
             reverse('login'),
-            {'username': self.student1_user.username, 'password': 'newsecure123'},
+            {'username': self.student1_user.username, 'password': 'Purple-Mountain-2026'},
         )
         self.assertEqual(login_again.status_code, 302)
 
     def test_single_reset_password_works_for_login(self):
         """Single reset password -> parse from slip -> login -> forced change."""
 
-        # Step 1: Admin POSTs to credential_single_reset for student2
+        # Step 1: Admin POSTs to credential_single_reset for student2.
+        # The slip is rendered once in the response and not persisted.
         reset_resp = self.client.post(
             reverse('school_admin:credential_single_reset', args=[self.student2_user.pk])
         )
-        self.assertEqual(reset_resp.status_code, 302)
-        self.assertRedirects(
-            reset_resp,
-            reverse('school_admin:credential_slip', args=[self.student2_user.pk]),
-            fetch_redirect_response=False,
-        )
+        self.assertEqual(reset_resp.status_code, 200)
 
         # must_change_password=True
         self.student2_user.refresh_from_db()
         self.assertTrue(self.student2_user.must_change_password)
 
-        # Step 2: GET credential_slip -> password in HTML
-        slip_resp = self.client.get(
+        # Step 2: Extract the password from the response HTML
+        raw_password = self._extract_password_from_html(reset_resp.content.decode())
+
+        later_resp = self.client.get(
             reverse('school_admin:credential_slip', args=[self.student2_user.pk])
         )
-        self.assertEqual(slip_resp.status_code, 200)
-        raw_password = self._extract_password_from_html(slip_resp.content.decode())
+        self.assertEqual(later_resp.status_code, 200)
+        self.assertNotContains(later_resp, 'data-password=')
 
         # Step 3: Logout admin, login as student2 with generated password
         self.client.logout()

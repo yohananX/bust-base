@@ -1,6 +1,9 @@
 from decimal import Decimal
 from urllib.parse import urlencode
 from django.conf import settings
+from django.contrib.auth import update_session_auth_hash
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
 from django.db.models import Q, Prefetch
 from django.shortcuts import get_object_or_404, render, redirect
 from django.urls import reverse
@@ -1053,11 +1056,15 @@ class StudentSelfPasswordChangeView(RoleRequiredMixin, View):
             messages.error(request, "New passwords do not match.")
             return redirect("student-password-change")
 
-        if len(new_password) < 6:
-            messages.error(request, "Password must be at least 6 characters.")
+        try:
+            validate_password(new_password, request.user)
+        except ValidationError as exc:
+            for message in exc.messages:
+                messages.error(request, message)
             return redirect("student-password-change")
 
         request.user.set_password(new_password)
-        request.user.save()
+        request.user.save(update_fields=["password"])
+        update_session_auth_hash(request, request.user)
         messages.success(request, "Password changed successfully.")
         return redirect("student-overview")

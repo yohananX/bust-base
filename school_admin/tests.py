@@ -525,7 +525,7 @@ class FlowReproTest(TestCase):
         self.assertContains(resp, "edit-guardian-btn")
         self.assertContains(resp, str(link.pk))
 
-    def test_staff_create_redirects_to_assignments(self):
+    def test_staff_create_shows_credential_slip(self):
         self.client.login(username="adminx", password="pass123")
         resp = self.client.post(
             reverse("school_admin:staff_create"),
@@ -537,9 +537,9 @@ class FlowReproTest(TestCase):
                 "role": "TEACHER",
             },
         )
-        self.assertEqual(resp.status_code, 302)
-        self.assertIn("/school-admin/assignments/", resp.url)
-        self.assertIn("teacher_id=", resp.url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Print Credentials")
+        self.assertContains(resp, "data-password=")
 
     def test_staff_create_auto_generates_username(self):
         self.client.login(username="adminx", password="pass123")
@@ -553,7 +553,7 @@ class FlowReproTest(TestCase):
                 "role": "ADMIN",
             },
         )
-        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp.status_code, 200)
         user = User.objects.get(email="", first_name="Grace", last_name="House")
         self.assertEqual(user.username, "grace.house")
         self.assertEqual(user.role, Roles.ADMIN)
@@ -576,7 +576,7 @@ class FlowReproTest(TestCase):
                 "role": "TEACHER",
             },
         )
-        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp.status_code, 200)
         self.assertTrue(User.objects.filter(username="john.doe1").exists())
 
     def test_student_create_creates_new_user(self):
@@ -1419,7 +1419,7 @@ class FirstLoginPasswordFlagTests(TestCase):
         resp = self.client.post(
             reverse("school_admin:credential_batch"), {"group": "students"}
         )
-        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp.status_code, 200)
         self.student_user.refresh_from_db()
         self.assertTrue(self.student_user.must_change_password)
 
@@ -1431,7 +1431,7 @@ class FirstLoginPasswordFlagTests(TestCase):
                 "school_admin:credential_single_reset", args=[self.student_user.pk]
             ),
         )
-        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp.status_code, 200)
         self.student_user.refresh_from_db()
         self.assertTrue(self.student_user.must_change_password)
 
@@ -1442,7 +1442,7 @@ class FirstLoginPasswordFlagTests(TestCase):
             reverse("school_admin:student_password_change", args=[self.student.pk]),
             {"action": "auto_generate"},
         )
-        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp.status_code, 200)
         self.student_user.refresh_from_db()
         self.assertTrue(self.student_user.must_change_password)
 
