@@ -90,6 +90,26 @@ def compute_positions(class_subject, term):
     return len(complete)
 
 
+def recompute_offering_results(class_offering, term):
+    """Refresh subject positions and the term summary for one offering.
+
+    Any moderation-status change must go through this helper so the stored
+    ``TermResult`` never disagrees with the approved score set.
+    """
+    from .models import ClassSubject
+
+    class_subject_ids = Score.objects.filter(
+        school=class_offering.school,
+        term=term,
+        class_subject__class_offering=class_offering,
+    ).values_list('class_subject_id', flat=True).distinct()
+    for class_subject in ClassSubject.objects.filter(
+        pk__in=class_subject_ids
+    ).select_related('class_offering'):
+        compute_positions(class_subject, term)
+    return compute_term_summary(class_offering, term)
+
+
 def compute_term_summary(class_offering, term):
     """Compute TermResult rows for every student in an offering and term.
 
