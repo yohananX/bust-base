@@ -1148,8 +1148,8 @@ class TermSummaryModerationTests(TestCase):
         self.assertFalse(TermResult.objects.filter(student=rejected).exists())
         self.assertFalse(TermResult.objects.filter(student=pending).exists())
 
-    def test_term_summary_removes_stale_rows_when_score_rejected(self):
-        """A TermResult disappears once the student's approved score is rejected."""
+    def test_term_summary_nulls_stale_row_preserving_manual_fields(self):
+        """A rejected score clears computed aggregates but keeps manual fields."""
         from academics.models import TermResult
 
         student = self._make_student("stu_a", "H001")
@@ -1169,18 +1169,22 @@ class TermSummaryModerationTests(TestCase):
         )
 
         self.assertEqual(compute_term_summary(self.offering, self.term), 1)
-        self.assertTrue(
-            TermResult.objects.filter(student=student, term=self.term).exists()
+        TermResult.objects.filter(student=student, term=self.term).update(
+            days_present=42, class_teacher_remark="Great effort"
         )
 
-        # Admin rejects the score, then a recompute drops the stale row
+        # Admin rejects the score, then a recompute clears the stale aggregates
         score.moderation_status = Score.MODERATION_REJECTED
         score.save(update_fields=["moderation_status"])
         compute_term_summary(self.offering, self.term)
 
-        self.assertFalse(
-            TermResult.objects.filter(student=student, term=self.term).exists()
-        )
+        tr = TermResult.objects.get(student=student, term=self.term)
+        self.assertEqual(tr.grand_total, 0)
+        self.assertEqual(tr.average, 0)
+        self.assertIsNone(tr.overall_position)
+        self.assertEqual(tr.total_subjects, 0)
+        self.assertEqual(tr.days_present, 42)
+        self.assertEqual(tr.class_teacher_remark, "Great effort")
 
 
 # ---------------------------------------------------------------------------
@@ -1335,6 +1339,8 @@ class TeacherScoreGridOrderingTests(BaseTest):
         )
 
         self.client.force_login(self.teacher_user)
+        # POST first to ensure score rows exist for all enrolled students
+        self.client.post(reverse("score_grid", args=[self.assignment.pk]))
         response = self.client.get(reverse("score_grid", args=[self.assignment.pk]))
 
         self.assertEqual(response.status_code, 200)

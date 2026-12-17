@@ -28,20 +28,24 @@ def send_email(user, subject, message):
     )
 
 
-def send_sms(user, message):
+def send_sms(user, message, reference=''):
     """Send SMS to user.
 
-    For now, logs to console.
+    For now, logs a delivery line without phone number or message body so
+    recipient PII and payment/student details never reach stdout logs.
     In production, integrate with Termii or Africa's Talking via env vars.
     """
     phone = getattr(user, 'phone_number', None) or getattr(user, 'phone', None)
     if not phone:
         logger.warning(
-            'Cannot send SMS to user %s (id=%s): no phone number on record.',
-            user.get_username(), user.pk,
+            'Cannot send SMS to user id=%s: no phone number on record.',
+            user.pk,
         )
         return
-    logger.info('SMS to %s (%s): %s', user.get_username(), phone, message)
+    logger.info(
+        'SMS delivery requested (user_id=%s, reference=%s)',
+        user.pk, reference or '-',
+    )
 
 
 def notify(*, recipient, channel, subject='', message, reference='', url='',
@@ -94,7 +98,7 @@ def notify(*, recipient, channel, subject='', message, reference='', url='',
         if channel == NotificationLog.Channel.EMAIL:
             send_email(recipient, subject, message)
         elif channel == NotificationLog.Channel.SMS:
-            send_sms(recipient, message)
+            send_sms(recipient, message, reference=reference)
         else:
             logger.warning(
                 'Unknown notification channel %r — log kept QUEUED.', channel

@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.http import HttpResponse, HttpResponseForbidden
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
@@ -132,7 +133,11 @@ class TeacherAssignmentListView(RoleRequiredMixin, View):
 
 
 class TeacherScoreGridView(RoleRequiredMixin, View):
-    """Displays a grid of scores for students in a given assignment."""
+    """Displays a grid of scores for students in a given assignment.
+
+    GET returns existing scores only. Use POST to ensure score rows exist
+    for all enrolled students (idempotent).
+    """
 
     allowed_roles = [Roles.TEACHER]
 
@@ -163,18 +168,18 @@ class TeacherScoreGridView(RoleRequiredMixin, View):
             class_offering=assignment.class_offering,
         ).select_related("student", "student__user")
 
-        scores = []
-        for enrollment in enrollments:
-            score, created = Score.objects.get_or_create(
-                student=enrollment.student,
-                class_subject=assignment.class_subject,
-                term=current_term,
-                defaults={
-                    "school": request.school,
-                    "entered_by": request.user,
-                },
-            )
-            scores.append(score)
+        # Load existing scores only; do NOT create placeholders on GET.
+        # TeacherScoreEnsureView (POST) creates missing rows.
+        scores = Score.objects.filter(
+            school=request.school,
+            class_subject=assignment.class_subject,
+            term=current_term,
+            student__in=[e.student_id for e in enrollments],
+        ).select_related("student", "student__user")
+
+        # Build a list in enrollment order for template
+        score_by_student = {s.student_id: s for s in scores}
+        scores = [score_by_student[e.student_id] for e in enrollments if e.student_id in score_by_student]
 
         scores.sort(
             key=lambda score: (
@@ -204,6 +209,53 @@ class TeacherScoreGridView(RoleRequiredMixin, View):
                 ),
             },
         )
+
+    def post(self, request, pk):
+        """Ensure score rows exist for all enrolled students (idempotent).
+
+        Returns the same grid with all scores present.
+        """
+        assignment = get_object_or_404(
+            TeacherAssignment.objects.select_related(
+                "class_subject__subject",
+                "class_subject__class_offering__school_class",
+                "class_subject__class_offering__academic_session",
+            ),
+            pk=pk,
+        )
+        if (
+            assignment.school_id != request.school.pk
+            or assignment.teacher_id != request.user.pk
+        ):
+            return HttpResponseForbidden("Not your assignment")
+
+        current_term = get_object_or_404(
+            Term,
+            school=request.school,
+            is_current=True,
+            session=assignment.session,
+        )
+
+        enrollments = ClassEnrollment.objects.filter(
+            school=request.school,
+            class_offering=assignment.class_offering,
+        ).select_related("student", "student__user")
+
+        with transaction.atomic():
+            for enrollment in enrollments:
+                Score.objects.get_or_create(
+                    student=enrollment.student,
+                    class_subject=assignment.class_subject,
+                    term=current_term,
+                    defaults={
+                        "school": request.school,
+                        "entered_by": request.user,
+                    },
+                )
+
+        # Reuse GET logic to render the grid with all scores now present
+        return self.get(request, pk)
+
 
 
 class TeacherScoreUpdateView(RoleRequiredMixin, View):

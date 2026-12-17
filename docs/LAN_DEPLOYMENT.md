@@ -32,7 +32,7 @@ device browser  →  http://portal.ghis.sch  →  Caddy :80  →  Waitress 127.0
 | File | Purpose |
 |---|---|
 | `Caddyfile` | Reverse proxy: `http://portal.ghis.sch` + LAN IP → `127.0.0.1:8000` |
-| `scripts/start_lan.bat` | Starts the Django-Q2 `qcluster` worker (configured, currently no async tasks) + Waitress on `0.0.0.0:8000` |
+| `scripts/start_lan.bat` | Starts the maintenance scheduler (`run_scheduler`) + Waitress on `0.0.0.0:8000` |
 | `scripts/open_firewall.bat` | Admin script: opens TCP 80 and TCP/UDP 53; the app port stays local |
 | `.env` | `ALLOWED_HOSTS` + `CSRF_TRUSTED_ORIGINS` already include `portal.ghis.sch` and `192.168.0.50` |
 | `requirements.txt` | `waitress` retained for the Windows LAN deployment; production Docker uses Uvicorn |
@@ -76,8 +76,8 @@ device browser  →  http://portal.ghis.sch  →  Caddy :80  →  Waitress 127.0
      ```
 
 6. **Start the app** — double-click `scripts\start_lan.bat` (keep the window open).
-   Two processes: `qcluster` (configured but idle; notifications are
-   synchronous) and Waitress on `127.0.0.1:8000`.
+   Two processes: the daily maintenance scheduler (`run_scheduler`) and Waitress
+   on `127.0.0.1:8000`.
 
 ## Part B — testing (from any device)
 

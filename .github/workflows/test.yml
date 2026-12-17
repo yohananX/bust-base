@@ -4,13 +4,16 @@ on:
   push:
     branches: [ main, master ]
   pull_request:
+  workflow_call:
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16-alpine@sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585
         env:
           POSTGRES_USER: ghss_test
           POSTGRES_PASSWORD: ghss_test
@@ -24,29 +27,24 @@ jobs:
           --health-retries 10
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libpango-1.0-0 \
-            libpangoft2-1.0-0 \
-            libcairo2 \
-            libgdk-pixbuf-2.0-0 \
-            libharfbuzz-subset0
+          sudo apt-get install -y --no-install-recommends             libpango-1.0-0             libpangoft2-1.0-0             libcairo2             libgdk-pixbuf-2.0-0             libharfbuzz-subset0
 
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
       - name: Create .env file
         run: |
-          echo "DATABASE_URL=postgres://ghss_test:ghss_test@localhost:5432/ghss_test" > .env
+          echo "DATABASE_URL=postgres://ghss_test:ghss_test@localhost:5432/ghss_test?sslmode=require" > .env
           echo "SECRET_KEY=ci-secret-key-not-for-production" >> .env
           echo "DEBUG=True" >> .env
           echo "ALLOWED_HOSTS=*" >> .env
@@ -70,14 +68,30 @@ jobs:
       - name: Run tests
         run: python manage.py test --verbosity=2
 
+      - name: Django check --deploy
+        run: python manage.py check --deploy
+        env:
+          DEBUG: "False"
+          SECRET_KEY: "ci-secret-key-not-for-production-min-50-chars-long-enough"
+          ALLOWED_HOSTS: "test.example.com"
+          CSRF_TRUSTED_ORIGINS: "https://test.example.com"
+          DATABASE_URL: "postgres://ghss_test:ghss_test@localhost:5432/ghss_test?sslmode=require"
+          SECURE_SSL_REDIRECT: "True"
+          SECURE_HSTS_SECONDS: "31536000"
+          SESSION_COOKIE_SECURE: "True"
+          CSRF_COOKIE_SECURE: "True"
+          PAYSTACK_SECRET_KEY: "sk_test_dummy"
+
   audit:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
@@ -89,24 +103,21 @@ jobs:
 
   lint:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libpango-1.0-0 \
-            libpangoft2-1.0-0 \
-            libcairo2 \
-            libgdk-pixbuf-2.0-0 \
-            libharfbuzz-subset0
+          sudo apt-get install -y --no-install-recommends             libpango-1.0-0             libpangoft2-1.0-0             libcairo2             libgdk-pixbuf-2.0-0             libharfbuzz-subset0
 
       - name: Install Python dependencies
         run: pip install -r requirements.txt

@@ -3,7 +3,7 @@ REM Run as Administrator. Registers the school portal stack to auto-start
 REM at Windows startup (before login) as SYSTEM:
 REM   - GHSS-Technitium : DNS server (portal.ghis.sch resolution)
 REM   - GHSS-Caddy      : reverse proxy (port 80 -> 127.0.0.1:8000)
-REM   - GHSS-Portal     : Django app (waitress + qcluster)
+REM   - GHSS-Portal     : Django app (waitress + scheduler)
 REM Safe to re-run (tasks are overwritten with /f).
 
 set BASE=%~dp0..

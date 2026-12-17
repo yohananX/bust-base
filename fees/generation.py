@@ -61,7 +61,7 @@ def _is_one_time_already_billed(student, category, session, exclude_invoice_id=N
     # 3. For Registration Form specifically, use registration_paid_term as canonical flag
     # This field is set when the Registration Form fee is paid and serves as
     # the authoritative record that the student has paid this onboarding fee.
-    if category.name == 'Registration Form':
+    if category.is_registration:
         if student.registration_paid_term_id is not None:
             return True
 
@@ -139,6 +139,7 @@ def generate_invoice_for_student(student, term, *, notify_guardian=True):
             )
             for category, amount, billing_cycle in line_items:
                 InvoiceLineItem.objects.create(
+                    school=school,
                     invoice=invoice,
                     category=category,
                     item_name=fee_items.get(category, ''),
@@ -260,6 +261,7 @@ def sync_class_invoices(school_class, term):
             total = Decimal('0.00')
             for fs in structures:
                 InvoiceLineItem.objects.create(
+                    school=school_class.school,
                     invoice=invoice,
                     category=fs.category,
                     item_name=fs.display_name,

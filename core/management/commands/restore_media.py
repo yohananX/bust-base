@@ -43,7 +43,7 @@ class Command(BaseCommand):
         if not settings.DEBUG and os.environ.get("ALLOW_PRODUCTION_RESTORE") != "1":
             raise CommandError(
                 "Refusing to restore media in production without "
-                "ALLOW_PRODUCTION_RESTORE=1. Stop the web and worker services "
+                "ALLOW_PRODUCTION_RESTORE=1. Stop the web and scheduler services "
                 "before restoring."
             )
 

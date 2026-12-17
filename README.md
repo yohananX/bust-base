@@ -27,12 +27,12 @@ Optional demo data: `python manage.py seed_demo_school` (or the scripts under
 `seed_data/`).
 
 Docker (prod-like): `docker compose up --build` — PostgreSQL + Redis + web
-(Uvicorn ASGI) + Django-Q2 worker. Copy `.env.production.example` to `.env`
-first.
+(Uvicorn ASGI) + scheduler (daily backup/rankings). Copy
+`.env.production.example` to `.env` first.
 
-The Django-Q2 worker is configured, but there are currently no `async_task` call
-sites; notification delivery is synchronous. Do not describe queued work as part
-of the active runtime until tasks are actually enqueued.
+Notification delivery is synchronous. The `scheduler` service runs the daily
+maintenance loop (`run_scheduler`); do not describe queued work as part of the
+active runtime.
 
 ## Architecture in 60 seconds
 

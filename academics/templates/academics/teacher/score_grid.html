@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% load score_extras %}
-{% block title %}{{ assignment.subject.name }} — Scores{% endblock %}
-{% block page_header %}{{ assignment.subject.name }} — Scores{% endblock %}
+{% block title %}{{ assignment.subject.name }} ??" Scores{% endblock %}
+{% block page_header %}{{ assignment.subject.name }} ??" Scores{% endblock %}
 {% block extra_css %}
 <style>
   tr.row-rejected td { background: #FEF2F2; }
@@ -15,10 +15,18 @@
 {% block content %}
 <div class="max-w-7xl mx-auto space-y-6">
   <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-    <p class="text-sm text-gray-500">{{ assignment.school_class.name }} — {{ assignment.session.name }} — {{ term.name }}</p>
-    <a href="{% url 'teacher_assignments' %}" class="inline-flex items-center text-sm text-gray-500 hover:text-primary transition-colors">
-      <i data-lucide="arrow-left" class="w-4 h-4 mr-1.5"></i>Back to Assignments
-    </a>
+    <p class="text-sm text-gray-500">{{ assignment.school_class.name }} ??" {{ assignment.session.name }} ??" {{ term.name }}</p>
+    <div class="flex items-center gap-2">
+      <form method="post" action="{% url 'score_grid' assignment.pk %}">
+        {% csrf_token %}
+        <button type="submit" class="inline-flex items-center text-sm text-primary hover:text-primary/80 transition-colors">
+          <i data-lucide="refresh-cw" class="w-4 h-4 mr-1.5"></i>Ensure scores
+        </button>
+      </form>
+      <a href="{% url 'teacher_assignments' %}" class="inline-flex items-center text-sm text-gray-500 hover:text-primary transition-colors">
+        <i data-lucide="arrow-left" class="w-4 h-4 mr-1.5"></i>Back to Assignments
+      </a>
+    </div>
   </div>
 
   {% if rejected_count %}
@@ -26,7 +34,7 @@
     <i data-lucide="shield-alert" class="w-4 h-4 text-red-500 mt-0.5 flex-shrink-0"></i>
     <p class="text-sm text-red-700">
       <span class="font-semibold">{{ rejected_count }} score{{ rejected_count|pluralize }} rejected by the admin.</span>
-      Red rows below were not accepted — edit the score and save to resubmit for review.
+      Red rows below were not accepted ??" edit the score and save to resubmit for review.
     </p>
   </div>
   {% endif %}
@@ -115,6 +123,19 @@
             </td>
           </tr>
           {% endfor %}
+          {% if not scores %}
+          <tr>
+            <td colspan="{{ test_columns_count|add:5 }}" class="px-5 py-12 text-center">
+              <p class="text-sm text-gray-500 mb-2">No score rows exist yet for this assignment.</p>
+              <form method="post" action="{% url 'score_grid' assignment.pk %}">
+                {% csrf_token %}
+                <button type="submit" class="inline-flex items-center text-sm text-primary hover:text-primary/80 transition-colors px-4 py-2 border border-primary rounded-lg">
+                  <i data-lucide="plus" class="w-4 h-4 mr-1.5"></i>Create score rows for all enrolled students
+                </button>
+              </form>
+            </td>
+          </tr>
+          {% endif %}
         </tbody>
       </table>
     </div>

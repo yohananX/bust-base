@@ -232,6 +232,15 @@ class StudentCreateView(RoleRequiredMixin, View):
             messages.error(request, 'All student fields are required.')
             return redirect('school_admin:student_create')
 
+        uploaded_passport = request.FILES.get('passport')
+        if uploaded_passport:
+            from core.validators import validate_image_upload
+            try:
+                validate_image_upload(uploaded_passport, label='passport image')
+            except ValidationError as exc:
+                messages.error(request, exc.messages[0])
+                return redirect('school_admin:student_create')
+
         # Validate guardian entries for duplicates within this submission
         from students.utils import validate_guardian_form
         guardian_errors = validate_guardian_form(request.POST)
@@ -314,11 +323,10 @@ class StudentCreateView(RoleRequiredMixin, View):
                 student.save()
 
                 # Attach uploaded passport to student and user
-                uploaded = request.FILES.get('passport')
-                if uploaded:
-                    student.passport = uploaded
+                if uploaded_passport:
+                    student.passport = uploaded_passport
                     student.save(update_fields=['passport'])
-                    student.user.passport = uploaded
+                    student.user.passport = uploaded_passport
                     student.user.save(update_fields=['passport'])
 
                 # Auto-enrol if class and session provided
@@ -399,6 +407,15 @@ class StudentEditView(RoleRequiredMixin, View):
             messages.error(request, 'Another student already has this admission number.')
             return redirect('school_admin:student_edit', pk=student.pk)
 
+        uploaded_passport = request.FILES.get('passport')
+        if uploaded_passport:
+            from core.validators import validate_image_upload
+            try:
+                validate_image_upload(uploaded_passport, label='passport image')
+            except ValidationError as exc:
+                messages.error(request, exc.messages[0])
+                return redirect('school_admin:student_edit', pk=student.pk)
+
         try:
             with transaction.atomic():
                 # Update linked user fields
@@ -420,11 +437,10 @@ class StudentEditView(RoleRequiredMixin, View):
                 student.save()
 
                 # Attach uploaded passport to student and user
-                uploaded = request.FILES.get('passport')
-                if uploaded:
-                    student.passport = uploaded
+                if uploaded_passport:
+                    student.passport = uploaded_passport
                     student.save(update_fields=['passport'])
-                    student.user.passport = uploaded
+                    student.user.passport = uploaded_passport
                     student.user.save(update_fields=['passport'])
 
                 # Handle enrollment change

@@ -4,8 +4,11 @@
 
 # Secrets
 .env
-.env.production
+.env.*
 *.pem
+
+# Local backups / database dumps
+/backups/
 
 # Python
 __pycache__/

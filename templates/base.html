@@ -599,7 +599,13 @@ const bellCountUrl = '{% url 'notifications:bell_count' %}';
       function loadDropdown() {
         bellDropdown.classList.remove('hidden');
         bellBtn.setAttribute('aria-expanded', 'true');
-        fetch(bellDropdownUrl, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+        fetch(bellDropdownUrl, {
+          method: 'POST',
+          headers: {
+            'X-CSRFToken': csrfToken,
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+        })
           .then(function(r) {
             if (isRedirectOrAuthError(r)) {
               stopBellPoll();

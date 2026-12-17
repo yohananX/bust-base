@@ -1,7 +1,7 @@
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
 from django.shortcuts import render
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_POST, require_http_methods
 
 from .models import NotificationLog
 
@@ -63,19 +63,21 @@ def notification_bell_poll(request):
 
 
 @login_required
+@require_http_methods(["GET", "POST"])
 def notification_bell_dropdown(request):
     """Return the dropdown fragment with the last 10 in-app notifications.
 
-    Opening the dropdown marks the user's in-app notifications as read
-    (QUEUED -> SENT), so the badge reflects genuinely unread items.
-    Dismissed notifications are hidden; outbound EMAIL/SMS records never
-    appear here (the school admin log page is their home).
+    A POST marks the user's in-app notifications as read (QUEUED -> SENT), so
+    the badge reflects genuinely unread items; a GET is read-only and never
+    mutates state. Dismissed notifications are hidden; outbound EMAIL/SMS
+    records never appear here (the school admin log page is their home).
     """
-    NotificationLog.objects.filter(
-        recipient=request.user,
-        channel=NotificationLog.Channel.IN_APP,
-        status=NotificationLog.Status.QUEUED,
-    ).update(status=NotificationLog.Status.SENT)
+    if request.method == "POST":
+        NotificationLog.objects.filter(
+            recipient=request.user,
+            channel=NotificationLog.Channel.IN_APP,
+            status=NotificationLog.Status.QUEUED,
+        ).update(status=NotificationLog.Status.SENT)
 
     notifications_qs = NotificationLog.objects.filter(
         recipient=request.user,

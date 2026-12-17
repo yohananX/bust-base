@@ -10,12 +10,14 @@ def _assign_dense_ranks(items, score_attr, id_attr=None, *, key=None):
 
     Returns a list of (item, rank) tuples in ranked order.
     """
+
     def _score(item):
         if isinstance(item, dict):
             return item[score_attr]
         return getattr(item, score_attr)
 
     if key is None:
+
         def key(x):
             if id_attr is None:
                 return (-_score(x), 0)
@@ -60,22 +62,33 @@ def compute_positions(class_subject, term):
     """
     if class_subject.class_offering.academic_session_id != term.session_id:
         raise ValueError(
-            'ClassSubject offering session must match the ranking term session.'
+            "ClassSubject offering session must match the ranking term session."
         )
 
     base = Score.objects.filter(
         class_subject=class_subject,
         term=term,
-        student__enrollments__class_offering=class_subject.class_offering,
-    ).select_related('student')
+    ).select_related("student")
 
-    # Reset all positions to None first
+    # Reset positions for every score in this subject/term, including rows
+    # belonging to students who have since left the offering.
     base.update(position=None)
 
-    # Fetch only complete, APPROVED scores into Python for sorting by
-    # total_score (total_score is a Python property, not a database column)
+    # Fetch only complete, APPROVED scores for currently enrolled students
+    # into Python for sorting by total_score (a Python property, not a DB
+    # column).
+    enrolled_student_ids = set(
+        Score.objects.filter(
+            class_subject=class_subject,
+            term=term,
+            student__enrollments__class_offering=class_subject.class_offering,
+        ).values_list("student_id", flat=True)
+    )
     complete = [
-        s for s in base if s.is_complete
+        s
+        for s in base
+        if s.student_id in enrolled_student_ids
+        and s.is_complete
         and s.moderation_status == Score.MODERATION_APPROVED
     ]
 
@@ -83,9 +96,9 @@ def compute_positions(class_subject, term):
     complete.sort(key=lambda s: (-s.total_score, s.student_id))
 
     # Olympic/dense ranking: [90, 85, 85, 70] -> [1, 2, 2, 4]
-    for score, rank in _assign_dense_ranks(complete, 'total_score', 'student_id'):
+    for score, rank in _assign_dense_ranks(complete, "total_score", "student_id"):
         score.position = rank
-        score.save(update_fields=['position'])
+        score.save(update_fields=["position"])
 
     return len(complete)
 
@@ -98,14 +111,18 @@ def recompute_offering_results(class_offering, term):
     """
     from .models import ClassSubject
 
-    class_subject_ids = Score.objects.filter(
-        school=class_offering.school,
-        term=term,
-        class_subject__class_offering=class_offering,
-    ).values_list('class_subject_id', flat=True).distinct()
+    class_subject_ids = (
+        Score.objects.filter(
+            school=class_offering.school,
+            term=term,
+            class_subject__class_offering=class_offering,
+        )
+        .values_list("class_subject_id", flat=True)
+        .distinct()
+    )
     for class_subject in ClassSubject.objects.filter(
         pk__in=class_subject_ids
-    ).select_related('class_offering'):
+    ).select_related("class_offering"):
         compute_positions(class_subject, term)
     return compute_term_summary(class_offering, term)
 
@@ -129,9 +146,7 @@ def compute_term_summary(class_offering, term):
     from .models import Score, TermResult
 
     if class_offering.academic_session_id != term.session_id:
-        raise ValueError(
-            'ClassOffering session must match the term summary session.'
-        )
+        raise ValueError("ClassOffering session must match the term summary session.")
 
     # Get all students enrolled in this exact class offering.
     enrolled_students = Student.objects.filter(
@@ -154,47 +169,56 @@ def compute_term_summary(class_offering, term):
         grand_total = sum(s.total_score for s in complete_scores)
         total_subjects = len(complete_scores)
         average = grand_total / total_subjects
-        student_totals.append({
-            'student': student,
-            'grand_total': grand_total,
-            'average': average,
-            'total_subjects': total_subjects,
-        })
+        student_totals.append(
+            {
+                "student": student,
+                "grand_total": grand_total,
+                "average": average,
+                "total_subjects": total_subjects,
+            }
+        )
 
     # Olympic/dense ranking by grand_total (same algorithm as compute_positions)
     def _summary_key(entry):
-        student = entry['student']
-        return (-entry['grand_total'], student.pk)
+        student = entry["student"]
+        return (-entry["grand_total"], student.pk)
 
-    for entry, rank in _assign_dense_ranks(student_totals, 'grand_total', key=_summary_key):
-        entry['overall_position'] = rank
+    for entry, rank in _assign_dense_ranks(
+        student_totals, "grand_total", key=_summary_key
+    ):
+        entry["overall_position"] = rank
 
     # Create/update TermResult rows
     count = 0
     for entry in student_totals:
         TermResult.objects.update_or_create(
             school=class_offering.school,
-            student=entry['student'],
+            student=entry["student"],
             term=term,
             defaults={
-                'grand_total': entry['grand_total'],
-                'average': round(entry['average'], 2),
-                'overall_position': entry['overall_position'],
-                'total_subjects': entry['total_subjects'],
+                "grand_total": entry["grand_total"],
+                "average": round(entry["average"], 2),
+                "overall_position": entry["overall_position"],
+                "total_subjects": entry["total_subjects"],
             },
         )
         count += 1
 
-    # Drop stale TermResult rows for enrolled students who no longer have
-    # any approved complete scores (e.g. all their scores were rejected).
-    # Without this, a rejected student's old aggregates would keep showing
-    # on booklets.
-    enrolled_ids = set(enrolled_students.values_list('pk', flat=True))
-    kept_ids = {entry['student'].pk for entry in student_totals}
+    # Null the computed aggregates on stale TermResult rows for enrolled
+    # students who no longer have any approved complete scores (e.g. all
+    # their scores were rejected), preserving manual fields such as
+    # attendance, affective ratings and remarks.
+    enrolled_ids = set(enrolled_students.values_list("pk", flat=True))
+    kept_ids = {entry["student"].pk for entry in student_totals}
     TermResult.objects.filter(
         school=class_offering.school,
         term=term,
         student__in=enrolled_ids,
-    ).exclude(student_id__in=kept_ids).delete()
+    ).exclude(student_id__in=kept_ids).update(
+        grand_total=0,
+        average=0,
+        overall_position=None,
+        total_subjects=0,
+    )
 
     return count

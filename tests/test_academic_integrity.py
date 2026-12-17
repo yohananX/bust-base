@@ -240,9 +240,11 @@ class TeacherEditRecomputesAggregateTests(AcademicIntegrityTestCase):
         self.assertEqual(response.status_code, 200)
         score.refresh_from_db()
         self.assertEqual(score.moderation_status, Score.MODERATION_PENDING)
-        self.assertFalse(
-            TermResult.objects.filter(student=self.student, term=self.term).exists()
-        )
+        tr = TermResult.objects.get(student=self.student, term=self.term)
+        self.assertEqual(tr.grand_total, 0)
+        self.assertEqual(tr.average, 0)
+        self.assertIsNone(tr.overall_position)
+        self.assertEqual(tr.total_subjects, 0)
 
 
 class ScoreModerationWritePathTests(AcademicIntegrityTestCase):
@@ -265,9 +267,9 @@ class ScoreModerationWritePathTests(AcademicIntegrityTestCase):
         self.assertEqual(score.moderation_status, Score.MODERATION_PENDING)
         self.assertIsNone(score.moderated_by)
         self.assertIsNone(score.moderated_at)
-        self.assertFalse(
-            TermResult.objects.filter(student=self.student, term=self.term).exists()
-        )
+        tr = TermResult.objects.get(student=self.student, term=self.term)
+        self.assertEqual(tr.grand_total, 0)
+        self.assertIsNone(tr.overall_position)
 
     def test_position_only_save_does_not_reset_or_recompute(self):
         score = self._make_score()
@@ -327,9 +329,10 @@ class ScoreModerationWritePathTests(AcademicIntegrityTestCase):
         self.assertEqual(score.moderation_status, Score.MODERATION_PENDING)
         self.assertIsNone(score.moderated_by)
         self.assertIsNone(score.moderated_at)
-        self.assertFalse(
-            TermResult.objects.filter(student=self.student, term=self.term).exists()
-        )
+        tr = TermResult.objects.get(student=self.student, term=self.term)
+        self.assertEqual(tr.grand_total, 0)
+        self.assertEqual(tr.average, 0)
+        self.assertIsNone(tr.overall_position)
 
 
 class ScoreBoundsValidationTests(AcademicIntegrityTestCase):

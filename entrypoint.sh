@@ -31,7 +31,7 @@ fi
 mkdir -p /app/media /app/staticfiles /app/backups
 
 # Migrations and collectstatic must run once per deployment, not once per
-# process. The web service owns both; the worker sets the SKIP_* flags.
+# process. The web service owns both; the scheduler sets the SKIP_* flags.
 # Before applying pending migrations, take a durable pre-migration backup
 # (database + media). If the backup or migration fails, `set -e` stops the
 # rollout instead of leaving a half-migrated database with no dump.
@@ -42,10 +42,6 @@ if [ "${SKIP_MIGRATE:-0}" != "1" ]; then
     fi
     echo "Applying database migrations..."
     python manage.py migrate --noinput
-    if [ "${SKIP_SCHEDULES:-0}" != "1" ]; then
-        echo "Ensuring maintenance schedules..."
-        python manage.py setup_schedules
-    fi
 else
     echo "Skipping migrations (SKIP_MIGRATE=1)."
 fi

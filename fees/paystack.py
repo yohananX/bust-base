@@ -135,9 +135,16 @@ def _resolve_event_school(event):
             return school
     reference = data.get('reference')
     if reference:
-        payment = Payment.objects.filter(reference=reference).first()
-        if payment:
-            return payment.school
+        matches = list(Payment.objects.filter(reference=reference)[:2])
+        if len(matches) == 1:
+            return matches[0].school
+        if len(matches) > 1:
+            # The same reference exists in more than one tenant.  Without an
+            # explicit tenant identifier we cannot safely pick one.
+            logger.warning(
+                'Ambiguous webhook reference %s across multiple schools', reference
+            )
+            return None
     invoice_id = metadata.get('invoice_id')
     if invoice_id:
         invoice = Invoice.objects.filter(pk=invoice_id).first()
@@ -250,14 +257,21 @@ def issue_receipt(payment):
 
     Returns the FeeReceipt instance (existing one if already issued).
     """
+    from django.db import IntegrityError
+
     from .models import FeeReceipt
-    receipt, created = FeeReceipt.objects.get_or_create(
-        payment=payment,
-        defaults={
-            'school': payment.school,
-            'receipt_number': f'RCP-{timezone.now().year}-{payment.pk:06d}',
-        },
-    )
+    try:
+        with transaction.atomic():
+            receipt, created = FeeReceipt.objects.get_or_create(
+                payment=payment,
+                defaults={
+                    'school': payment.school,
+                    'receipt_number': f'RCP-{timezone.now().year}-{payment.pk:06d}',
+                },
+            )
+    except IntegrityError:
+        # A concurrent request issued the OneToOne receipt first.
+        receipt = FeeReceipt.objects.get(payment=payment)
     _notify_payment(
         payment,
         subject=f'Receipt issued: ₦{payment.amount:,.2f}',
@@ -277,7 +291,22 @@ def confirm_payment_from_verify(payment, data):
     Tamper-reconciles the paid amount (kobo) against the recorded amount
     before confirming. Idempotent for the caller: already-confirmed rows are
     left untouched. Issues a receipt on success.
+
+    Runs inside a transaction and locks the Payment row so a concurrent
+    webhook cannot confirm the same payment or race receipt issuance.
     """
+    with transaction.atomic():
+        locked = (
+            Payment.objects.select_for_update()
+            .filter(pk=payment.pk, school_id=payment.school_id)
+            .first()
+        )
+        if locked is None:
+            return payment
+        return _confirm_locked_payment_from_verify(locked, data)
+
+
+def _confirm_locked_payment_from_verify(payment, data):
     if payment.status == Payment.Status.CONFIRMED:
         return payment
 
@@ -443,6 +472,15 @@ def _apply_paystack_success(payment, data, webhook_log):
     return JsonResponse({'status': 'confirmed'})
 
 
+def _handle_duplicate_webhook_payment(payment, data, webhook_log):
+    """Handle a callback whose Payment row appeared while we were processing."""
+    if payment.status == Payment.Status.CONFIRMED and payment.webhook_processed:
+        logger.info(f'Payment {payment.reference} already confirmed, skipping')
+        _mark_webhook_log_processed(webhook_log)
+        return JsonResponse({'status': 'already confirmed'})
+    return _apply_paystack_success(payment, data, webhook_log)
+
+
 def _handle_charge_success(event, data, webhook_log):
     """Process a charge.success webhook event (idempotent, tamper-checked)."""
     reference = data.get('reference')
@@ -452,7 +490,16 @@ def _handle_charge_success(event, data, webhook_log):
         logger.error('Webhook charge.success without reference')
         return JsonResponse({'status': 'missing reference'}, status=400)
 
-    payment = Payment.objects.select_for_update().filter(reference=reference).first()
+    school = _resolve_event_school(event)
+    if school is None:
+        logger.error(f'Could not resolve school for webhook event {reference}')
+        return JsonResponse({'status': 'school not found'}, status=400)
+
+    payment = (
+        Payment.objects.select_for_update()
+        .filter(reference=reference, school=school)
+        .first()
+    )
 
     if payment:
         if payment.status == Payment.Status.CONFIRMED and payment.webhook_processed:
@@ -500,13 +547,8 @@ def _handle_charge_success(event, data, webhook_log):
         logger.error(f'Webhook charge.success for {reference} with invalid amount')
         return JsonResponse({'status': 'invalid amount'}, status=400)
 
-    # Resolve the tenant school first so invoice and student lookups are
-    # tenant-scoped and must agree with it.
-    school = _resolve_event_school(event)
-    if school is None:
-        logger.error(f'Could not resolve school for webhook event {reference}')
-        return JsonResponse({'status': 'school not found'}, status=400)
-
+    # Invoice and student lookups are tenant-scoped and must agree with the
+    # school resolved above.
     invoice = None
     if invoice_id:
         invoice = Invoice.objects.filter(pk=invoice_id, school=school).first()
@@ -538,7 +580,11 @@ def _handle_charge_success(event, data, webhook_log):
         kwargs['status'] = Payment.Status.PENDING
         kwargs['requires_review'] = True
         kwargs.pop('confirmed_at', None)
-        Payment.objects.create(**kwargs)
+        payment, created = Payment.objects.get_or_create(
+            school=school, reference=reference, defaults=kwargs
+        )
+        if not created:
+            return _handle_duplicate_webhook_payment(payment, data, webhook_log)
         _mark_webhook_log_processed(webhook_log)
         logger.warning(
             f'Webhook-first overpayment for reference {reference}: '
@@ -546,8 +592,13 @@ def _handle_charge_success(event, data, webhook_log):
         )
         return JsonResponse({'status': 'overpayment review'})
 
-    # Create the payment as CONFIRMED (it's already been charged by Paystack)
-    payment = Payment.objects.create(**kwargs)
+    # Create the payment as CONFIRMED (it's already been charged by Paystack).
+    # get_or_create keeps simultaneous duplicate callbacks idempotent.
+    payment, created = Payment.objects.get_or_create(
+        school=school, reference=reference, defaults=kwargs
+    )
+    if not created:
+        return _handle_duplicate_webhook_payment(payment, data, webhook_log)
     issue_receipt(payment)
     _notify_payment(
         payment,
@@ -570,7 +621,16 @@ def _handle_charge_failure(event_name, event, data, webhook_log):
         logger.error(f'Webhook {event_name} without reference')
         return JsonResponse({'status': 'missing reference'}, status=400)
 
-    payment = Payment.objects.select_for_update().filter(reference=reference).first()
+    school = _resolve_event_school(event)
+    if school is None:
+        logger.error(f'Could not resolve school for webhook event {reference}')
+        return JsonResponse({'status': 'school not found'}, status=400)
+
+    payment = (
+        Payment.objects.select_for_update()
+        .filter(reference=reference, school=school)
+        .first()
+    )
     if payment and payment.status == Payment.Status.PENDING:
         payment.status = Payment.Status.FAILED
         payment.webhook_processed = True

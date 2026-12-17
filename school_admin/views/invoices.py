@@ -660,7 +660,7 @@ class StudentRecordPaymentView(RoleRequiredMixin, View):
         if student.registration_paid_term_id:
             return
         registration_paid = any(
-            (it.get("category") and it["category"].name == "Registration Form")
+            (it.get("category") and it["category"].is_registration)
             for it in payment_items
         )
         if not registration_paid:

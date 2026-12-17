@@ -1,4 +1,5 @@
 """Results publication and review views for school admin portal."""
+
 from django.shortcuts import render, get_object_or_404, redirect, reverse
 from urllib.parse import urlencode
 from django.views.generic.base import View
@@ -26,54 +27,69 @@ class PublishResultsView(RoleRequiredMixin, View):
         terms_with_stats = []
         for term in terms:
             score_counts = Score.objects.filter(school=school, term=term).aggregate(
-                total=Count('id'),
-                pending=Count('id', filter=Q(moderation_status=Score.MODERATION_PENDING)),
-                approved=Count('id', filter=Q(moderation_status=Score.MODERATION_APPROVED)),
-                rejected=Count('id', filter=Q(moderation_status=Score.MODERATION_REJECTED)),
+                total=Count("id"),
+                pending=Count(
+                    "id", filter=Q(moderation_status=Score.MODERATION_PENDING)
+                ),
+                approved=Count(
+                    "id", filter=Q(moderation_status=Score.MODERATION_APPROVED)
+                ),
+                rejected=Count(
+                    "id", filter=Q(moderation_status=Score.MODERATION_REJECTED)
+                ),
             )
-            terms_with_stats.append({
-                'term': term,
-                'total_scores': score_counts['total'],
-                'pending_count': score_counts['pending'],
-                'approved_count': score_counts['approved'],
-                'rejected_count': score_counts['rejected'],
-            })
+            terms_with_stats.append(
+                {
+                    "term": term,
+                    "total_scores": score_counts["total"],
+                    "pending_count": score_counts["pending"],
+                    "approved_count": score_counts["approved"],
+                    "rejected_count": score_counts["rejected"],
+                }
+            )
 
-        return render(request, 'school_admin/publish_results.html', {
-            'terms': terms_with_stats,
-        })
+        return render(
+            request,
+            "school_admin/publish_results.html",
+            {
+                "terms": terms_with_stats,
+            },
+        )
 
     def post(self, request):
         school = request.school
-        term_id = request.POST.get('term_id')
-        action = request.POST.get('action', '')  # 'publish' or 'unpublish'
+        term_id = request.POST.get("term_id")
+        action = request.POST.get("action", "")  # 'publish' or 'unpublish'
 
-        if not term_id or action not in ('publish', 'unpublish'):
-            messages.error(request, 'Invalid request.')
-            return redirect('school_admin:publish_results')
+        if not term_id or action not in ("publish", "unpublish"):
+            messages.error(request, "Invalid request.")
+            return redirect("school_admin:publish_results")
 
         term = get_object_or_404(Term, school=school, pk=term_id)
 
-        if action == 'publish':
-            term.results_published = True
-            term.save(update_fields=['results_published'])
-            messages.success(request, f'Results published for term "{term.name}".')
+        if action == "publish":
+            from academics.services import publish_results
 
-            # Notify each student and their guardians (per child, child-
-            # specific deep link). Rows dedup by reference + recipient.
-            from academics.publishing import notify_results_published
+            updated, msg = publish_results(
+                term, school=school, request_user=request.user
+            )
+            if updated:
+                messages.success(request, msg)
+            else:
+                messages.info(request, msg)
 
-            student_ids = Score.objects.filter(
-                school=school, term=term
-            ).values_list('student', flat=True).distinct()
-            notify_results_published(term, student_ids)
+        elif action == "unpublish":
+            from academics.services import unpublish_results
 
-        elif action == 'unpublish':
-            term.results_published = False
-            term.save(update_fields=['results_published'])
-            messages.success(request, f'Results unpublished for term "{term.name}".')
+            updated, msg = unpublish_results(
+                term, school=school, request_user=request.user
+            )
+            if updated:
+                messages.success(request, msg)
+            else:
+                messages.info(request, msg)
 
-        return redirect('school_admin:publish_results')
+        return redirect("school_admin:publish_results")
 
 
 class ResultReviewView(RoleRequiredMixin, View):
@@ -83,11 +99,11 @@ class ResultReviewView(RoleRequiredMixin, View):
 
     def get(self, request):
         school = request.school
-        term_id = request.GET.get('term_id')
-        class_id = request.GET.get('class_id')
-        subject_id = request.GET.get('subject_id') or ''
-        status_filter = request.GET.get('status', 'all')
-        q = request.GET.get('q', '').strip()
+        term_id = request.GET.get("term_id")
+        class_id = request.GET.get("class_id")
+        subject_id = request.GET.get("subject_id") or ""
+        status_filter = request.GET.get("status", "all")
+        q = request.GET.get("q", "").strip()
 
         terms = Term.for_current_session(school)
 
@@ -114,20 +130,24 @@ class ResultReviewView(RoleRequiredMixin, View):
             selected_term = get_object_or_404(Term, school=school, pk=term_id)
 
             # Find classes with scores in this term
-            class_ids = Score.objects.filter(
-                school=school, term=selected_term
-            ).values_list(
-                'class_subject__class_offering__school_class_id', flat=True
-            ).distinct()
+            class_ids = (
+                Score.objects.filter(school=school, term=selected_term)
+                .values_list(
+                    "class_subject__class_offering__school_class_id", flat=True
+                )
+                .distinct()
+            )
             classes = SchoolClass.objects.filter(
                 school=school, pk__in=list(class_ids)
-            ).order_by('academic_stage__display_order', 'name')
+            ).order_by("academic_stage__display_order", "name")
 
             if class_id:
-                selected_class = get_object_or_404(SchoolClass, school=school, pk=class_id)
+                selected_class = get_object_or_404(
+                    SchoolClass, school=school, pk=class_id
+                )
                 selected_offering = get_object_or_404(
                     ClassOffering.objects.select_related(
-                        'school_class', 'academic_session'
+                        "school_class", "academic_session"
                     ),
                     school=school,
                     school_class=selected_class,
@@ -138,17 +158,16 @@ class ResultReviewView(RoleRequiredMixin, View):
                 class_assignments = TeacherAssignment.objects.filter(
                     school=school,
                     class_subject__class_offering=selected_offering,
-                ).select_related('teacher', 'class_subject__subject')
+                ).select_related("teacher", "class_subject__subject")
                 teacher_by_subject = {}
                 for assignment in class_assignments:
-                    teacher_by_subject.setdefault(
-                        assignment.subject_id, []
-                    ).append(assignment.teacher.get_full_name() or assignment.teacher.username)
-                class_teachers = sorted({
-                    name
-                    for names in teacher_by_subject.values()
-                    for name in names
-                })
+                    teacher_by_subject.setdefault(assignment.subject_id, []).append(
+                        assignment.teacher.get_full_name()
+                        or assignment.teacher.username
+                    )
+                class_teachers = sorted(
+                    {name for names in teacher_by_subject.values() for name in names}
+                )
 
                 # Subject filter options are scoped to the selected class
                 subject_options = list(
@@ -156,19 +175,27 @@ class ResultReviewView(RoleRequiredMixin, View):
                         school=school,
                         class_subjects__class_offering=selected_offering,
                         class_subjects__scores__term=selected_term,
-                    ).distinct().order_by('name')
+                    )
+                    .distinct()
+                    .order_by("name")
                 )
 
                 # Get all scores for this term + class
-                scores = Score.objects.filter(
-                    school=school,
-                    term=selected_term,
-                    class_subject__class_offering=selected_offering,
-                ).select_related(
-                    'student__user', 'class_subject__subject',
-                    'entered_by', 'moderated_by'
-                ).order_by(
-                    'student__admission_number', 'class_subject__subject__name'
+                scores = (
+                    Score.objects.filter(
+                        school=school,
+                        term=selected_term,
+                        class_subject__class_offering=selected_offering,
+                    )
+                    .select_related(
+                        "student__user",
+                        "class_subject__subject",
+                        "entered_by",
+                        "moderated_by",
+                    )
+                    .order_by(
+                        "student__admission_number", "class_subject__subject__name"
+                    )
                 )
 
                 if subject_id:
@@ -191,7 +218,9 @@ class ResultReviewView(RoleRequiredMixin, View):
                 student_order = {}
                 for score in scores:
                     matrix[(score.student_id, score.subject_id)] = score
-                    student_order.setdefault(score.student_id, score.student.admission_number)
+                    student_order.setdefault(
+                        score.student_id, score.student.admission_number
+                    )
 
                 student_ids = sorted(student_order, key=lambda sid: student_order[sid])
                 subjects = list({score.subject for score in scores})
@@ -200,15 +229,16 @@ class ResultReviewView(RoleRequiredMixin, View):
                 subject_pending = {}
                 for subject in subjects:
                     subject_pending[subject.id] = sum(
-                        1 for score in scores
+                        1
+                        for score in scores
                         if score.subject_id == subject.id
                         and score.moderation_status == Score.MODERATION_PENDING
                     )
                 subjects = [
                     {
-                        'subject': s,
-                        'pending_count': subject_pending[s.id],
-                        'teacher': ' / '.join(teacher_by_subject.get(s.id, [])) or None,
+                        "subject": s,
+                        "pending_count": subject_pending[s.id],
+                        "teacher": " / ".join(teacher_by_subject.get(s.id, [])) or None,
                     }
                     for s in subjects
                 ]
@@ -219,16 +249,21 @@ class ResultReviewView(RoleRequiredMixin, View):
                     student = student_scores[0].student
                     cells = []
                     pending_count = 0
-                    for subject in [s['subject'] for s in subjects]:
+                    for subject in [s["subject"] for s in subjects]:
                         score = matrix.get((student_id, subject.id))
-                        if score and score.moderation_status == Score.MODERATION_PENDING:
+                        if (
+                            score
+                            and score.moderation_status == Score.MODERATION_PENDING
+                        ):
                             pending_count += 1
                         cells.append(score)
-                    rows.append({
-                        'student': student,
-                        'cells': cells,
-                        'pending_count': pending_count,
-                    })
+                    rows.append(
+                        {
+                            "student": student,
+                            "cells": cells,
+                            "pending_count": pending_count,
+                        }
+                    )
             else:
                 # Show summary per class
                 assignments = TeacherAssignment.objects.filter(
@@ -236,13 +271,14 @@ class ResultReviewView(RoleRequiredMixin, View):
                     class_subject__class_offering__school_class__in=classes,
                     class_subject__class_offering__academic_session=selected_term.session,
                 ).select_related(
-                    'teacher', 'class_subject__class_offering__school_class'
+                    "teacher", "class_subject__class_offering__school_class"
                 )
                 teachers_by_class = {}
                 for assignment in assignments:
-                    teachers_by_class.setdefault(
-                        assignment.school_class_id, []
-                    ).append(assignment.teacher.get_full_name() or assignment.teacher.username)
+                    teachers_by_class.setdefault(assignment.school_class_id, []).append(
+                        assignment.teacher.get_full_name()
+                        or assignment.teacher.username
+                    )
 
                 for cls in classes:
                     counts = Score.objects.filter(
@@ -251,56 +287,77 @@ class ResultReviewView(RoleRequiredMixin, View):
                         class_subject__class_offering__school_class=cls,
                         class_subject__class_offering__academic_session=selected_term.session,
                     ).aggregate(
-                        total=Count('id'),
-                        pending=Count('id', filter=Q(moderation_status=Score.MODERATION_PENDING)),
-                        approved=Count('id', filter=Q(moderation_status=Score.MODERATION_APPROVED)),
-                        rejected=Count('id', filter=Q(moderation_status=Score.MODERATION_REJECTED)),
+                        total=Count("id"),
+                        pending=Count(
+                            "id", filter=Q(moderation_status=Score.MODERATION_PENDING)
+                        ),
+                        approved=Count(
+                            "id", filter=Q(moderation_status=Score.MODERATION_APPROVED)
+                        ),
+                        rejected=Count(
+                            "id", filter=Q(moderation_status=Score.MODERATION_REJECTED)
+                        ),
                     )
-                    class_summary.append({
-                        'class': cls,
-                        'total_scores': counts['total'],
-                        'pending_count': counts['pending'],
-                        'approved_count': counts['approved'],
-                        'rejected_count': counts['rejected'],
-                        'teachers': sorted(set(teachers_by_class.get(cls.pk, []))),
-                    })
+                    class_summary.append(
+                        {
+                            "class": cls,
+                            "total_scores": counts["total"],
+                            "pending_count": counts["pending"],
+                            "approved_count": counts["approved"],
+                            "rejected_count": counts["rejected"],
+                            "teachers": sorted(set(teachers_by_class.get(cls.pk, []))),
+                        }
+                    )
 
         template = (
-            'school_admin/_review_results.html'
-            if request.headers.get('HX-Request')
-            else 'school_admin/review_results.html'
+            "school_admin/_review_results.html"
+            if request.headers.get("HX-Request")
+            else "school_admin/review_results.html"
         )
-        return render(request, template, {
-            'terms': terms,
-            'classes': classes,
-            'selected_term': selected_term,
-            'selected_class': selected_class,
-            'class_summary': class_summary,
-            'matrix': rows if selected_class else [],
-            'subjects': subjects,
-            'subject_options': subject_options,
-            'selected_subject_id': int(subject_id) if subject_id.isdigit() else None,
-            'selected_subject_name': (
-                next((s.name for s in subject_options if str(s.pk) == subject_id), None)
-                if subject_id.isdigit() else None
-            ),
-            'class_teachers': class_teachers if selected_class else [],
-            'subject_teacher': (
-                ' / '.join(teacher_by_subject.get(int(subject_id), [])) or None
-                if subject_id.isdigit() else None
-            ),
-            'status_filter': status_filter if status_filter in ('all', 'pending', 'approved', 'rejected') else 'all',
-            'q': q,
-        })
+        return render(
+            request,
+            template,
+            {
+                "terms": terms,
+                "classes": classes,
+                "selected_term": selected_term,
+                "selected_class": selected_class,
+                "class_summary": class_summary,
+                "matrix": rows if selected_class else [],
+                "subjects": subjects,
+                "subject_options": subject_options,
+                "selected_subject_id": int(subject_id)
+                if subject_id.isdigit()
+                else None,
+                "selected_subject_name": (
+                    next(
+                        (s.name for s in subject_options if str(s.pk) == subject_id),
+                        None,
+                    )
+                    if subject_id.isdigit()
+                    else None
+                ),
+                "class_teachers": class_teachers if selected_class else [],
+                "subject_teacher": (
+                    " / ".join(teacher_by_subject.get(int(subject_id), [])) or None
+                    if subject_id.isdigit()
+                    else None
+                ),
+                "status_filter": status_filter
+                if status_filter in ("all", "pending", "approved", "rejected")
+                else "all",
+                "q": q,
+            },
+        )
 
     def post(self, request):
         school = request.school
-        score_id = request.POST.get('score_id')
-        action = request.POST.get('action')
-        term_id = request.POST.get('term_id')
-        class_id = request.POST.get('class_id')
-        subject_id = request.POST.get('subject_id')
-        student_id = request.POST.get('student_id')
+        score_id = request.POST.get("score_id")
+        action = request.POST.get("action")
+        term_id = request.POST.get("term_id")
+        class_id = request.POST.get("class_id")
+        subject_id = request.POST.get("subject_id")
+        student_id = request.POST.get("student_id")
 
         def _recompute(class_offering, term):
             """Rebuild positions + term summaries for a class/term.
@@ -313,46 +370,86 @@ class ResultReviewView(RoleRequiredMixin, View):
             recompute_offering_results(class_offering, term)
 
         def _redirect():
-            redirect_url = reverse('school_admin:review_results')
+            redirect_url = reverse("school_admin:review_results")
             params = {}
             if term_id:
-                params['term_id'] = term_id
+                params["term_id"] = term_id
             if class_id:
-                params['class_id'] = class_id
+                params["class_id"] = class_id
             if subject_id:
-                params['subject_id'] = subject_id
-            if request.POST.get('status'):
-                params['status'] = request.POST['status']
-            if request.POST.get('q'):
-                params['q'] = request.POST['q']
-            return redirect(f"{redirect_url}?{urlencode(params)}" if params else redirect_url)
+                params["subject_id"] = subject_id
+            if request.POST.get("status"):
+                params["status"] = request.POST["status"]
+            if request.POST.get("q"):
+                params["q"] = request.POST["q"]
+            return redirect(
+                f"{redirect_url}?{urlencode(params)}" if params else redirect_url
+            )
 
-        if action in ('approve', 'reject') and score_id:
+        def _moderate_pending(queryset, status, term, offering):
+            """Apply a terminal moderation status to PENDING scores via
+            per-row saves so AuditLog signals record every change."""
+            from django.db import transaction
+
+            count = 0
+            with transaction.atomic():
+                for score in queryset.select_related("class_subject"):
+                    score.moderation_status = status
+                    score.moderated_by = request.user
+                    score.moderated_at = timezone.now()
+                    score.save(
+                        update_fields=[
+                            "moderation_status",
+                            "moderated_by",
+                            "moderated_at",
+                        ]
+                    )
+                    count += 1
+            if count:
+                _recompute(offering, term)
+            return count
+
+        if action in ("approve", "reject") and score_id:
             score = get_object_or_404(
                 Score.objects.select_related(
-                    'class_subject__subject',
-                    'class_subject__class_offering',
+                    "class_subject__subject",
+                    "class_subject__class_offering",
                 ),
                 school=school,
                 pk=score_id,
             )
 
-            if action == 'approve':
-                score.moderation_status = Score.MODERATION_APPROVED
-                messages.success(request, f'Score approved for {score.student} - {score.subject}.')
-            elif action == 'reject':
-                score.moderation_status = Score.MODERATION_REJECTED
-                messages.success(request, f'Score rejected for {score.student} - {score.subject}.')
+            if score.moderation_status != Score.MODERATION_PENDING:
+                messages.error(
+                    request,
+                    "Only pending scores can be approved or rejected.",
+                )
+                return _redirect()
+
+            new_status = (
+                Score.MODERATION_APPROVED
+                if action == "approve"
+                else Score.MODERATION_REJECTED
+            )
+            score.moderation_status = new_status
+            verb = "approved" if action == "approve" else "rejected"
+            messages.success(
+                request, f"Score {verb} for {score.student} - {score.subject}."
+            )
 
             score.moderated_by = request.user
             score.moderated_at = timezone.now()
-            score.save(update_fields=['moderation_status', 'moderated_by', 'moderated_at'])
+            score.save(
+                update_fields=["moderation_status", "moderated_by", "moderated_at"]
+            )
 
             _recompute(score.class_subject.class_offering, score.term)
 
-        elif action == 'approve_all':
+        elif action == "approve_all":
             if term_id and class_id:
-                school_class = get_object_or_404(SchoolClass, school=school, pk=class_id)
+                school_class = get_object_or_404(
+                    SchoolClass, school=school, pk=class_id
+                )
                 term = get_object_or_404(Term, school=school, pk=term_id)
                 offering = get_object_or_404(
                     ClassOffering,
@@ -360,25 +457,26 @@ class ResultReviewView(RoleRequiredMixin, View):
                     school_class=school_class,
                     academic_session=term.session,
                 )
-                updated = Score.objects.filter(
-                    school=school,
-                    term_id=term_id,
-                    class_subject__class_offering=offering,
-                    moderation_status=Score.MODERATION_PENDING,
-                ).update(
-                    moderation_status=Score.MODERATION_APPROVED,
-                    moderated_by=request.user,
-                    moderated_at=timezone.now(),
+                updated = _moderate_pending(
+                    Score.objects.filter(
+                        school=school,
+                        term_id=term_id,
+                        class_subject__class_offering=offering,
+                        moderation_status=Score.MODERATION_PENDING,
+                    ),
+                    Score.MODERATION_APPROVED,
+                    term,
+                    offering,
                 )
-                if updated:
-                    _recompute(offering, term)
-                messages.success(request, f'{updated} pending scores approved.')
+                messages.success(request, f"{updated} pending scores approved.")
             else:
-                messages.error(request, 'Missing term or class information.')
+                messages.error(request, "Missing term or class information.")
 
-        elif action in ('approve_subject', 'reject_subject'):
+        elif action in ("approve_subject", "reject_subject"):
             if term_id and class_id and subject_id:
-                school_class = get_object_or_404(SchoolClass, school=school, pk=class_id)
+                school_class = get_object_or_404(
+                    SchoolClass, school=school, pk=class_id
+                )
                 term = get_object_or_404(Term, school=school, pk=term_id)
                 offering = get_object_or_404(
                     ClassOffering,
@@ -386,30 +484,32 @@ class ResultReviewView(RoleRequiredMixin, View):
                     school_class=school_class,
                     academic_session=term.session,
                 )
-                updated = Score.objects.filter(
-                    school=school,
-                    term_id=term_id,
-                    class_subject__subject_id=subject_id,
-                    class_subject__class_offering=offering,
-                    moderation_status=Score.MODERATION_PENDING,
-                ).update(
-                    moderation_status=(
-                        Score.MODERATION_APPROVED if action == 'approve_subject'
-                        else Score.MODERATION_REJECTED
+                updated = _moderate_pending(
+                    Score.objects.filter(
+                        school=school,
+                        term_id=term_id,
+                        class_subject__subject_id=subject_id,
+                        class_subject__class_offering=offering,
+                        moderation_status=Score.MODERATION_PENDING,
                     ),
-                    moderated_by=request.user,
-                    moderated_at=timezone.now(),
+                    Score.MODERATION_APPROVED
+                    if action == "approve_subject"
+                    else Score.MODERATION_REJECTED,
+                    term,
+                    offering,
                 )
-                if updated:
-                    _recompute(offering, term)
-                verb = 'approved' if action == 'approve_subject' else 'rejected'
-                messages.success(request, f'{updated} pending scores {verb} for this subject.')
+                verb = "approved" if action == "approve_subject" else "rejected"
+                messages.success(
+                    request, f"{updated} pending scores {verb} for this subject."
+                )
             else:
-                messages.error(request, 'Missing term, class or subject information.')
+                messages.error(request, "Missing term, class or subject information.")
 
-        elif action in ('approve_student', 'reject_student'):
+        elif action in ("approve_student", "reject_student"):
             if term_id and class_id and student_id:
-                school_class = get_object_or_404(SchoolClass, school=school, pk=class_id)
+                school_class = get_object_or_404(
+                    SchoolClass, school=school, pk=class_id
+                )
                 term = get_object_or_404(Term, school=school, pk=term_id)
                 offering = get_object_or_404(
                     ClassOffering,
@@ -417,28 +517,28 @@ class ResultReviewView(RoleRequiredMixin, View):
                     school_class=school_class,
                     academic_session=term.session,
                 )
-                updated = Score.objects.filter(
-                    school=school,
-                    term_id=term_id,
-                    student_id=student_id,
-                    class_subject__class_offering=offering,
-                    moderation_status=Score.MODERATION_PENDING,
-                ).update(
-                    moderation_status=(
-                        Score.MODERATION_APPROVED if action == 'approve_student'
-                        else Score.MODERATION_REJECTED
+                updated = _moderate_pending(
+                    Score.objects.filter(
+                        school=school,
+                        term_id=term_id,
+                        student_id=student_id,
+                        class_subject__class_offering=offering,
+                        moderation_status=Score.MODERATION_PENDING,
                     ),
-                    moderated_by=request.user,
-                    moderated_at=timezone.now(),
+                    Score.MODERATION_APPROVED
+                    if action == "approve_student"
+                    else Score.MODERATION_REJECTED,
+                    term,
+                    offering,
                 )
-                if updated:
-                    _recompute(offering, term)
-                verb = 'approved' if action == 'approve_student' else 'rejected'
-                messages.success(request, f'{updated} pending scores {verb} for this student.')
+                verb = "approved" if action == "approve_student" else "rejected"
+                messages.success(
+                    request, f"{updated} pending scores {verb} for this student."
+                )
             else:
-                messages.error(request, 'Missing term, class or student information.')
+                messages.error(request, "Missing term, class or student information.")
 
         else:
-            messages.error(request, 'Invalid request.')
+            messages.error(request, "Invalid request.")
 
         return _redirect()
