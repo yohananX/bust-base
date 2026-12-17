@@ -9,7 +9,7 @@ from django.utils import timezone
 from accounts.mixins import RoleRequiredMixin
 from accounts.models import Roles
 from core.models import Term
-from academics.models import ClassSubject, Score, Subject, TeacherAssignment
+from academics.models import Score, Subject, TeacherAssignment
 from students.models import ClassOffering, SchoolClass
 
 
@@ -308,18 +308,9 @@ class ResultReviewView(RoleRequiredMixin, View):
             Called after any moderation mutation so rejected scores drop out
             of rankings and approved ones take their place immediately.
             """
-            from academics.ranking import compute_positions, compute_term_summary
+            from academics.ranking import recompute_offering_results
 
-            class_subject_ids = Score.objects.filter(
-                school=school,
-                term=term,
-                class_subject__class_offering=class_offering,
-            ).values_list('class_subject_id', flat=True).distinct()
-            for class_subject in ClassSubject.objects.filter(
-                pk__in=class_subject_ids
-            ).select_related('class_offering'):
-                compute_positions(class_subject, term)
-            compute_term_summary(class_offering, term)
+            recompute_offering_results(class_offering, term)
 
         def _redirect():
             redirect_url = reverse('school_admin:review_results')

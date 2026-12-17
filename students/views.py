@@ -326,16 +326,19 @@ class ParentChildDetailView(RoleRequiredMixin, View):
             .order_by("term__start_date")
         )
 
-        # Current term summary
+        # Current term summary — only after the school publishes the term and
+        # only when the parent does not owe fees for it.
         current_term_result = None
-        if active_term:
-            if active_term.pk in owed_term_ids:
-                current_term_result = None
-            else:
-                current_term_result = TermResult.objects.filter(
-                    student=student,
-                    term=active_term,
-                ).first()
+        if (
+            active_term
+            and active_term.results_published
+            and active_term.pk not in owed_term_ids
+        ):
+            current_term_result = TermResult.objects.filter(
+                student=student,
+                term=active_term,
+                term__results_published=True,
+            ).first()
 
         # Fee summary
         unpaid_invoices = [inv for inv in invoices if inv.balance > 0]

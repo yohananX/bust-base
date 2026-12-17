@@ -228,6 +228,13 @@ class TeacherScoreUpdateView(RoleRequiredMixin, View):
             resp = HttpResponseForbidden("Not your assignment")
             return attach_toast(resp, "Not your assignment", "error")
 
+        # Published terms are an official record: teachers may no longer edit
+        # their scores, even while their assignment still spans the session.
+        if score.term.results_published:
+            msg = "Results for this term have been published and cannot be edited."
+            resp = HttpResponseForbidden(msg)
+            return attach_toast(resp, msg, "error")
+
         # htmx sends the field name as the POST key (e.g. test_1=8)
         field_name = None
         raw_value = None
@@ -278,6 +285,11 @@ class TeacherScoreUpdateView(RoleRequiredMixin, View):
             score.save(
                 update_fields=["moderation_status", "moderated_by", "moderated_at"]
             )
+            # The score just left the official record; refresh positions and
+            # the term aggregate so they cannot keep counting the old mark.
+            from academics.ranking import recompute_offering_results
+
+            recompute_offering_results(score.class_subject.class_offering, score.term)
 
         display_value = value if value is not None else ""
 
