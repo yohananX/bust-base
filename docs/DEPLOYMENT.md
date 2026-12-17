@@ -3,8 +3,12 @@
 ## Deployment topology
 
 - **Web:** the Docker image runs `uvicorn school.asgi:application` on port 8000
-  (see `Dockerfile`). `entrypoint.sh` waits for PostgreSQL, runs
-  `migrate --noinput`, collects static files, then starts the web process.
+  (see `Dockerfile`). `entrypoint.sh` waits for PostgreSQL, takes a pre-migration
+  database + media backup when `migrate --check` reports pending migrations, runs
+  `migrate --noinput`, ensures maintenance schedules, collects static files, then
+  starts the web process. A failed backup or migration aborts startup; Compose
+  caps restarts with `restart: on-failure:3` so the rollout stops instead of
+  crash-looping.
 - **Worker:** runs `python manage.py qcluster` with
   `SKIP_MIGRATE=1`/`SKIP_COLLECTSTATIC=1`, so migrations and static collection
   happen once per deployment (in `web`), not concurrently in both services.
@@ -12,7 +16,16 @@
   synchronous. Treat the worker as configured but idle.
 - **Database:** `docker-compose.yml` runs PostgreSQL 16. The container is
   initialised from `POSTGRES_DB`/`POSTGRES_USER`/`POSTGRES_PASSWORD`, which must
-  match `DATABASE_URL`.
+  match `DATABASE_URL`. The `web` image ships `postgresql-client-16`
+  (`pg_dump`, `psql`, `pg_restore`), so backups and restores run in-container.
+- **Backups:** the `backup_data` volume is mounted at `/app/backups` on both
+  `web` and `worker`. It persists across `docker compose up --force-recreate`
+  and container rebuilds, but is still host-local: copy backups off-host on a
+  schedule (see **Database and Media Backups**).
+- **Image tags:** `docker-compose.yml` references
+  `ghcr.io/yohananx/bust-base:${IMAGE_TAG:-latest}`. Deploy and roll back by
+  setting `IMAGE_TAG` to an immutable commit SHA and running `docker compose
+  pull`. `build: .` remains available for local development.
 - **Cache:** Redis 7, bound to `127.0.0.1:6379` in Compose. Redis is the Django
   cache; Django-Q2 uses the database ORM as its broker.
 - **TLS:** Compose publishes the app on `127.0.0.1:8000`. A TLS-terminating
@@ -47,48 +60,80 @@ GitHub Actions workflows live in `.github/workflows/`.
 
 ---
 
-## Database Backups
+## Database and Media Backups
 
-### Manual Backup
+`backup_database` writes three artifacts to `BACKUP_DIR` (default `./backups`;
+`/app/backups` in Compose, backed by the `backup_data` volume):
+
+- a database dump: PostgreSQL custom-format `backup_<timestamp>.dump` (written
+  by `pg_dump --format=custom`) or SQLite `backup_<timestamp>.sqlite3` (copied
+  through the sqlite3 backup API, so committed WAL pages are included);
+- a `media_<timestamp>.tar.gz` snapshot of `MEDIA_ROOT` (skip with
+  `--skip-media`);
+- a `<artifact>.sha256` sidecar for each file. `restore_database` and
+  `restore_media` verify the sidecar when present and abort on mismatch.
+
+Files older than `BACKUP_RETENTION_DAYS` (default `30`; `0` disables pruning)
+are deleted after each successful backup. Override per run with
+`--retention-days`. Keep at least three backup generations and copy
+`backup_data` off-host on a schedule; a volume on the same host does not
+survive disk loss.
+
+### Manual backup
 
 ```powershell
 # SQLite (local/dev)
 python manage.py backup_database
 
-# PostgreSQL (production)
-$env:DATABASE_URL='postgres://user:pass@host:5432/dbname'
-python manage.py backup_database --compress
+# PostgreSQL (production container; includes database + media)
+docker compose exec web python manage.py backup_database --compress
+
+# Database only
+docker compose exec web python manage.py backup_database --skip-media
 ```
 
-Backups are stored in `./backups/` by default. Use `--output-dir` to change location.
+`--output-dir` overrides `BACKUP_DIR`. For PostgreSQL the custom archive is
+already compressed; `--compress` selects maximum compression (`--compress=9`).
 
-### Automated Backups
+### Automated backup schedules
 
-**Option A — Cron on host:**
-```cron
-0 2 * * * cd /app && python manage.py backup_database --compress >> /var/log/db-backup.log 2>&1
-```
+The `worker` service runs Django-Q2 (`python manage.py qcluster`) against the
+database ORM broker. `entrypoint.sh` runs `python manage.py setup_schedules` on
+the `web` service after migrations (skip with `SKIP_SCHEDULES=1`), which
+idempotently creates Django-Q2 `Schedule` rows:
 
-**Option B — Docker Compose scheduled task:**
-Add a `backup` service to `docker-compose.yml`:
-```yaml
-backup:
-  image: ghcr.io/your-org/bust-base:latest
-  command: python manage.py backup_database --compress
-  env_file: .env
-  volumes:
-    - media_data:/app/media
-    - backup_data:/app/backups
-  restart: unless-stopped
-```
-Then trigger via `docker compose exec backup python manage.py backup_database`.
+- `daily-backup-and-media` (`core.tasks.scheduled_backup`, daily at 02:00 UTC):
+  runs `backup_database` (database + media + checksums + pruning).
+- `daily-rankings-recompute` (`core.tasks.scheduled_rankings`, daily at 03:00
+  UTC): runs `compute_rankings` as a full backfill; moderation changes already
+  recompute incrementally.
 
-**Option C — Managed DB backups:**
-Use your cloud provider's automated PostgreSQL backups (RDS, Cloud SQL, Supabase, etc.).
+Keep the `worker` service running for schedules to fire. Re-run
+`python manage.py setup_schedules` after restoring a database that predates
+the schedule rows. For the off-host copy, schedule a host cron/rsync or use
+managed database backups (RDS, Cloud SQL, Supabase) and object storage; the
+container backup command only writes to `BACKUP_DIR`.
+
+**Pre-migration backup:** when migrations are pending, `entrypoint.sh` runs
+`backup_database` before `migrate --noinput`. If the dump fails, startup
+aborts and `restart: on-failure:3` stops the rollout after three attempts.
 
 ---
 
-## Database Restore
+## Database and Media Restore
+
+**Important:** restore overwrites the current database (and merges restored
+media files over `MEDIA_ROOT`). Stop writers first so no transaction or upload
+is in flight:
+
+```powershell
+docker compose stop web worker
+```
+
+With `DEBUG=False`, restore commands additionally require
+`ALLOW_PRODUCTION_RESTORE=1`. For local commands set
+`$env:ALLOW_PRODUCTION_RESTORE='1'`; for `docker compose run` pass
+`-e ALLOW_PRODUCTION_RESTORE=1`.
 
 ### List available backups
 
@@ -96,56 +141,76 @@ Use your cloud provider's automated PostgreSQL backups (RDS, Cloud SQL, Supabase
 # Local backups directory
 dir backups\
 
-# Docker volume
-docker compose exec web dir /app/backups
+# Docker volume (bypass the web entrypoint)
+docker compose run --rm --no-deps --entrypoint ls web -l /app/backups
 ```
 
-### Restore from backup
+### Restore database
 
-**Important:** Restore overwrites the current database. All data since the backup will be lost.
+Use `--entrypoint python` so the web entrypoint does not migrate or take a new
+backup while you are restoring over the database.
 
 ```powershell
-# SQLite (local/dev)
+# SQLite (local/dev) - .sqlite3 or .sqlite3.gz
 python manage.py restore_database backup_20260101_020000.sqlite3 --confirm
 
-# PostgreSQL (production)
-$env:DATABASE_URL='postgres://user:pass@host:5432/dbname'
-python manage.py restore_database backup_20260101_020000.sql --confirm
+# PostgreSQL (production container)
+docker compose run --rm --no-deps --entrypoint python -e ALLOW_PRODUCTION_RESTORE=1 web manage.py restore_database backup_20260101_020000.dump --confirm
+
+# Legacy plain SQL and gzip SQL are also accepted
+docker compose run --rm --no-deps --entrypoint python -e ALLOW_PRODUCTION_RESTORE=1 web manage.py restore_database backup_20260101_020000.sql.gz --confirm
 ```
+
+Restore verifies the `.sha256` sidecar, writes a safety backup
+(`pre_restore_backup_*.dump|.sqlite3` in `BACKUP_DIR`), and applies PostgreSQL
+dumps inside a single transaction (`pg_restore --single-transaction
+--exit-on-error` for custom archives, `psql --single-transaction
+ON_ERROR_STOP=1` for plain/gzip SQL). SQLite restores use the sqlite3 backup
+API into the live database path. If the restore fails, the safety backup path
+is printed.
+
+### Restore media
+
+```powershell
+docker compose run --rm --no-deps --entrypoint python -e ALLOW_PRODUCTION_RESTORE=1 web manage.py restore_media media_20260101_020000.tar.gz --confirm
+```
+
+The archive is verified against its `.sha256` sidecar and extracted safely
+into `MEDIA_ROOT` (`--media-root` overrides the destination). This recovers
+passport photographs and bank-transfer proof images.
 
 ### Post-restore steps
 
-1. Run migrations if needed:
+1. Restart the stack:
    ```powershell
-   python manage.py migrate --noinput
+   docker compose up -d web worker
    ```
-2. Collect static files:
+   The web entrypoint runs any migrations needed by the current image and
+   recreates schedules if missing.
+2. Run collectstatic if serving static files from a fresh volume:
    ```powershell
-   python manage.py collectstatic --noinput
+   docker compose exec web python manage.py collectstatic --noinput
    ```
-3. Restart the `web` service (and `worker` if it is running):
-   ```powershell
-   docker compose up -d --force-recreate web worker
-   ```
-4. Verify `/health/` returns `{"status": "ok"}`
+3. Verify `/health/` returns `{"status": "ok"}`.
+4. Spot-check a student passport and a confirmed payment's transfer proof.
 
 ### What restore covers
 
 - **Database data**: all tables, users, students, fees, payments, etc.
-- **NOT covered**: media files (logos, receipts, proof images), static files, logs
-- For full recovery, also backup the `media/` directory:
-  ```powershell
-  # Tar media directory alongside DB backup
-  tar -czf backups/media_20260101.tar.gz media/
-  ```
+- **Media**: files from the `media_*.tar.gz` archive when restored with
+  `restore_media`.
+- **NOT covered**: static files (rebuilt by `collectstatic`), logs, Redis
+  cache (restart clears it).
 
 ### Safety notes
 
-- Always verify the backup file integrity before restoring
-- Test restore procedure in staging first
-- Keep at least 3 backup generations
-- Store backups off-server (S3, GCS, separate host)
-- The `--confirm` flag prevents accidental restores
+- Restore checks the checksum sidecar automatically; do not edit backups or
+  their `.sha256` files in place.
+- Always stop `web` and `worker` before restoring.
+- Test the restore procedure in staging first.
+- Keep at least 3 backup generations and copy `backup_data` off-server.
+- `--confirm` plus `ALLOW_PRODUCTION_RESTORE=1` (when `DEBUG=False`) prevent
+  accidental production restores.
 
 ---
 
@@ -227,27 +292,34 @@ To resolve a flagged payment:
 12. For S3 media: set `USE_S3=True` and AWS credentials (objects stay private;
     URLs are signed unless `AWS_QUERYSTRING_AUTH=False`)
 13. For error monitoring: set `SENTRY_DSN`
-14. Run migrations: `python manage.py migrate --noinput`
-15. Collect static files: `python manage.py collectstatic --noinput`
-16. Start `db`, `redis`, and `web` services. The `worker` service is optional
-    until async tasks are added.
-17. Verify `/health/` endpoint returns `{"status": "ok"}`
-18. If the worker is running, confirm `python manage.py qcluster` is healthy;
-    it currently has no async work to process.
+14. Set `IMAGE_TAG` to the deployed commit SHA (or `latest` for a local build) and
+    `BACKUP_RETENTION_DAYS` (default 30; `0` disables pruning).
+15. Start `db`, `redis`, `web`, and `worker` services. The `web` entrypoint takes
+    a pre-migration backup if needed, applies migrations, ensures schedules, and
+    collects static files. Keep `worker` running so scheduled backups and
+    rankings run.
+16. Verify `/health/` returns `{"status": "ok"}` and `docker compose exec web
+    pg_dump --version` reports 16.x.
+17. Run a manual backup (`docker compose exec web python manage.py backup_database`),
+    confirm `backup_*.dump`, `media_*.tar.gz`, and `.sha256` files appear in the
+    `backup_data` volume, and copy a backup off-host.
 
 ---
 
 ## Rollback
 
-1. Find the last good image tag in the registry (commit SHA tags are immutable).
-2. Set that tag in `docker-compose.yml` (or `docker compose pull` the tag).
-3. Recreate both services:
+1. Find the last good commit-SHA image tag in the registry (SHA tags are immutable).
+2. Set `IMAGE_TAG` to that tag in `.env` (or export it for the command).
+3. Pull the exact image and recreate both services:
    ```powershell
+   docker compose pull web worker
    docker compose up -d --force-recreate web worker
    ```
 4. Verify `/health/` and the worker log.
-5. If the failed release included migrations, restore the pre-release database
-   backup (see **Database Restore**) before rolling the image back.
+5. If the failed release included migrations, stop `web`/`worker` and restore
+   the pre-release database and media backups (see **Database and Media
+   Restore**) before rolling the image back. The pre-migration backup taken by
+   the entrypoint is in the `backup_data` volume (`/app/backups`).
 
 ## Caching
 
