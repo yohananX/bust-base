@@ -2400,39 +2400,13 @@ class StaffDeleteViewTest(TestCase):
             last_name="Cher",
         )
 
-    def test_superuser_can_access_delete_page(self):
-        self.client.force_login(self.superadmin)
-        resp = self.client.get(
-            reverse("school_admin:staff_delete", args=[self.teacher.pk])
+    def _add_academic_and_payroll_history(self):
+        from payroll.models import (
+            PayrollRun,
+            Payslip,
+            SalaryDisbursement,
+            StaffProfile,
         )
-        self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, "Delete Staff Member")
-
-    def test_regular_admin_cannot_delete(self):
-        self.client.force_login(self.regular_admin)
-        resp = self.client.get(
-            reverse("school_admin:staff_delete", args=[self.teacher.pk])
-        )
-        self.assertEqual(resp.status_code, 403)
-
-    def test_superuser_can_hard_delete_teacher(self):
-        self.client.force_login(self.superadmin)
-        resp = self.client.post(
-            reverse("school_admin:staff_delete", args=[self.teacher.pk])
-        )
-        self.assertEqual(resp.status_code, 302)
-        self.assertFalse(User.objects.filter(pk=self.teacher.pk).exists())
-
-    def test_superuser_cannot_delete_self(self):
-        self.client.force_login(self.superadmin)
-        resp = self.client.post(
-            reverse("school_admin:staff_delete", args=[self.superadmin.pk])
-        )
-        self.assertEqual(resp.status_code, 302)
-        self.assertTrue(User.objects.filter(pk=self.superadmin.pk).exists())
-
-    def test_delete_page_shows_related_warnings(self):
-        from academics.models import TeacherAssignment, Score
 
         subject = Subject.objects.create(school=self.school, name="Math", code="MTH")
         offering = ClassOffering.objects.create(
@@ -2445,7 +2419,7 @@ class StaffDeleteViewTest(TestCase):
             subject=subject,
             class_offering=offering,
         )
-        TeacherAssignment.objects.create(
+        assignment = TeacherAssignment.objects.create(
             school=self.school,
             teacher=self.teacher,
             class_subject=class_subject,
@@ -2476,13 +2450,123 @@ class StaffDeleteViewTest(TestCase):
             class_offering=offering,
             is_current=True,
         )
-        Score.objects.create(
+        score = Score.objects.create(
             school=self.school,
             student=student,
             class_subject=class_subject,
             term=self.term,
             entered_by=self.teacher,
         )
+        profile = StaffProfile.objects.create(
+            school=self.school,
+            user=self.teacher,
+            employee_id="EMP-T1",
+            bank_name="Test Bank",
+            bank_account_number="0123456789",
+            bank_account_name="Tea Cher",
+            hire_date=date(2025, 1, 15),
+        )
+        payroll_run = PayrollRun.objects.create(
+            school=self.school,
+            label="January 2026",
+            period_start=date(2026, 1, 1),
+            period_end=date(2026, 1, 31),
+            pay_date=date(2026, 1, 31),
+            generated_by=self.teacher,
+        )
+        payslip = Payslip.objects.create(
+            school=self.school,
+            staff=profile,
+            payroll_run=payroll_run,
+            base_salary=Decimal("100000.00"),
+            total_allowances=Decimal("0.00"),
+            total_deductions=Decimal("0.00"),
+            gross_pay=Decimal("100000.00"),
+            net_pay=Decimal("100000.00"),
+        )
+        disbursement = SalaryDisbursement.objects.create(
+            school=self.school,
+            payslip=payslip,
+            amount=Decimal("100000.00"),
+            method=SalaryDisbursement.Method.BANK_TRANSFER,
+            reference="DISB-T1",
+            status=SalaryDisbursement.Status.CONFIRMED,
+            disbursed_on=timezone.now(),
+            recorded_by=self.superadmin,
+        )
+        return {
+            "assignment": assignment,
+            "score": score,
+            "profile": profile,
+            "payroll_run": payroll_run,
+            "payslip": payslip,
+            "disbursement": disbursement,
+        }
+
+    def test_superuser_can_access_delete_page(self):
+        self.client.force_login(self.superadmin)
+        resp = self.client.get(
+            reverse("school_admin:staff_delete", args=[self.teacher.pk])
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Deactivate Staff Member")
+
+    def test_regular_admin_cannot_delete(self):
+        self.client.force_login(self.regular_admin)
+        resp = self.client.get(
+            reverse("school_admin:staff_delete", args=[self.teacher.pk])
+        )
+        self.assertEqual(resp.status_code, 403)
+
+    def test_superuser_deactivates_teacher_and_preserves_history(self):
+        from payroll.models import (
+            PayrollRun,
+            Payslip,
+            SalaryDisbursement,
+            StaffProfile,
+        )
+
+        history = self._add_academic_and_payroll_history()
+        self.client.force_login(self.superadmin)
+        resp = self.client.post(
+            reverse("school_admin:staff_delete", args=[self.teacher.pk])
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.teacher.refresh_from_db()
+        self.assertTrue(User.objects.filter(pk=self.teacher.pk).exists())
+        self.assertFalse(self.teacher.is_active)
+
+        self.assertTrue(
+            TeacherAssignment.objects.filter(
+                pk=history["assignment"].pk, teacher=self.teacher
+            ).exists()
+        )
+        self.assertTrue(
+            Score.objects.filter(
+                pk=history["score"].pk, entered_by=self.teacher
+            ).exists()
+        )
+        self.assertTrue(StaffProfile.objects.filter(pk=history["profile"].pk).exists())
+        self.assertTrue(PayrollRun.objects.filter(pk=history["payroll_run"].pk).exists())
+        self.assertTrue(Payslip.objects.filter(pk=history["payslip"].pk).exists())
+        self.assertTrue(
+            SalaryDisbursement.objects.filter(
+                pk=history["disbursement"].pk
+            ).exists()
+        )
+
+    def test_superuser_cannot_delete_self(self):
+        self.client.force_login(self.superadmin)
+        resp = self.client.post(
+            reverse("school_admin:staff_delete", args=[self.superadmin.pk])
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.superadmin.refresh_from_db()
+        self.assertTrue(User.objects.filter(pk=self.superadmin.pk).exists())
+        self.assertTrue(self.superadmin.is_active)
+
+    def test_delete_page_shows_related_warnings(self):
+        self._add_academic_and_payroll_history()
 
         self.client.force_login(self.superadmin)
         resp = self.client.get(
@@ -2491,14 +2575,11 @@ class StaffDeleteViewTest(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, "teacher assignment(s)")
         self.assertContains(resp, "score record(s) entered")
-
-        self.client.force_login(self.superadmin)
-        resp = self.client.get(
-            reverse("school_admin:staff_delete", args=[self.teacher.pk])
-        )
-        self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, "teacher assignment(s)")
-        self.assertContains(resp, "score record(s)")
+        self.assertContains(resp, "staff payroll profile(s)")
+        self.assertContains(resp, "payslip(s)")
+        self.assertContains(resp, "payroll run(s) generated")
+        self.assertContains(resp, "salary disbursement(s)")
+        self.assertContains(resp, "will be preserved")
 
     def test_superuser_sees_delete_button_in_staff_list(self):
         self.client.force_login(self.superadmin)

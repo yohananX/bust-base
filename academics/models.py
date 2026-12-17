@@ -399,6 +399,24 @@ class Score(TenantScopedModel):
         verbose_name_plural = _('scores')
         unique_together = ('student', 'class_subject', 'term')
         ordering = ['student__admission_number']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(test_1__isnull=True) | models.Q(test_1__gte=0),
+                name='score_test_1_non_negative',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(test_2__isnull=True) | models.Q(test_2__gte=0),
+                name='score_test_2_non_negative',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(test_3__isnull=True) | models.Q(test_3__gte=0),
+                name='score_test_3_non_negative',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(exam_score__isnull=True) | models.Q(exam_score__gte=0),
+                name='score_exam_score_non_negative',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.student} - {self.subject} ({self.term})"
@@ -482,6 +500,60 @@ class Score(TenantScopedModel):
         if errors:
             raise ValidationError(errors)
 
+    BASE_SCORE_FIELDS = ('test_1', 'test_2', 'test_3', 'exam_score')
+
+    def _validate_score_bounds(self):
+        """Enforce non-negative values and the school's configured maxima.
+
+        Extra-test keys must name a component configured for the school, and
+        each value must be a whole number within that component's cap.
+        """
+        if not self.school_id:
+            return
+        maxima = self.school.score_component_maxima()
+
+        for field, max_value in maxima.items():
+            value = getattr(self, field, None)
+            if value is None:
+                continue
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValidationError({
+                    field: _(
+                        '%(label)s must be a whole number between 0 and %(max)d.'
+                    ) % {'label': field, 'max': max_value},
+                })
+            if value > max_value:
+                raise ValidationError({
+                    field: _(
+                        '%(label)s must be at most %(max)d for this school.'
+                    ) % {'label': field, 'max': max_value},
+                })
+
+        extra = self.extra_tests or {}
+        if not isinstance(extra, dict):
+            raise ValidationError({'extra_tests': _('Extra tests must be a mapping.')})
+        for key, value in extra.items():
+            if key not in maxima or key in self.BASE_SCORE_FIELDS:
+                raise ValidationError({
+                    key: _(
+                        'Unknown score component "%(key)s" for this school.'
+                    ) % {'key': key},
+                })
+            if value is None:
+                continue
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValidationError({
+                    key: _(
+                        '%(label)s must be a whole number between 0 and %(max)d.'
+                    ) % {'label': key, 'max': maxima[key]},
+                })
+            if value > maxima[key]:
+                raise ValidationError({
+                    key: _(
+                        '%(label)s must be at most %(max)d for this school.'
+                    ) % {'label': key, 'max': maxima[key]},
+                })
+
     def clean(self):
         """Enforce the school's configured score maxima.
 
@@ -491,26 +563,100 @@ class Score(TenantScopedModel):
         """
         super().clean()
         self._validate_academic_context()
-        maxima = self.school.score_component_maxima()
-        for field, max_value in maxima.items():
-            value = getattr(self, field, None)
-            if value is not None and value > max_value:
-                raise ValidationError({
-                    field: _(
-                        '%(label)s must be at most %(max)d for this school.'
-                    ) % {'label': self._meta.get_field(field).verbose_name, 'max': max_value},
-                })
-        extra = self.extra_tests or {}
-        for key, value in extra.items():
-            max_value = maxima.get(key)
-            if max_value is not None and value is not None and value > max_value:
-                raise ValidationError({
-                    key: _('%(label)s must be at most %(max)d for this school.') % {'label': key, 'max': max_value},
-                })
+        self._validate_score_bounds()
 
     def save(self, *args, **kwargs):
         self._validate_academic_context()
+        self._validate_score_bounds()
+
+        update_fields = kwargs.get('update_fields')
+        saved_fields = set(update_fields) if update_fields is not None else None
+        old = None
+        if self.pk:
+            old = type(self).objects.filter(pk=self.pk).values(
+                'test_1',
+                'test_2',
+                'test_3',
+                'exam_score',
+                'extra_tests',
+                'moderation_status',
+                'class_subject_id',
+                'term_id',
+            ).first()
+
+        value_fields = ('test_1', 'test_2', 'test_3', 'exam_score', 'extra_tests')
+        values_changed = bool(
+            old is not None
+            and any(
+                (saved_fields is None or field in saved_fields)
+                and old[field] != getattr(self, field)
+                for field in value_fields
+            )
+        )
+        old_status = old['moderation_status'] if old else None
+        context_changed = bool(
+            old is not None
+            and (
+                old['class_subject_id'] != self.class_subject_id
+                or old['term_id'] != self.term_id
+            )
+        )
+        old_context = None
+        if context_changed:
+            old_context = (
+                old['class_subject_id'],
+                old['term_id'],
+            )
+
+        # A teacher/admin edit to an already-moderated score must return it to
+        # PENDING and clear the moderator metadata.
+        if values_changed and old_status in (
+            Score.MODERATION_APPROVED,
+            Score.MODERATION_REJECTED,
+        ):
+            self.moderation_status = Score.MODERATION_PENDING
+            self.moderated_by = None
+            self.moderated_at = None
+            if update_fields is not None:
+                fields = set(update_fields)
+                fields.update({
+                    'moderation_status',
+                    'moderated_by',
+                    'moderated_at',
+                })
+                kwargs['update_fields'] = list(fields)
+
+        new_status = self.moderation_status
+        status_changed = old is not None and old_status != new_status
+        official_changed = (
+            status_changed
+            or context_changed
+            or (values_changed and old_status == Score.MODERATION_APPROVED)
+            or (values_changed and new_status == Score.MODERATION_APPROVED)
+        )
+        needs_recompute = official_changed or (
+            old is None and new_status == Score.MODERATION_APPROVED
+        )
+
         super().save(*args, **kwargs)
+
+        if needs_recompute:
+            from academics.ranking import recompute_offering_results
+
+            if old_context is not None:
+                old_class_subject = ClassSubject.objects.filter(
+                    pk=old_context[0]
+                ).select_related('class_offering').first()
+                old_term = self.term.__class__.objects.filter(
+                    pk=old_context[1]
+                ).first()
+                if old_class_subject is not None and old_term is not None:
+                    recompute_offering_results(
+                        old_class_subject.class_offering, old_term
+                    )
+            recompute_offering_results(
+                self.class_subject.class_offering, self.term
+            )
 
 
 class GradeScale(TenantScopedModel):

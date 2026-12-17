@@ -183,3 +183,41 @@
   background: var(--color-line-strong);
   border-radius: 0.25rem;
 }
+
+.import-credential-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: 0.75rem;
+}
+
+.import-credential-card {
+  border: 1px solid var(--color-line-strong);
+  border-radius: 0.65rem;
+  background: var(--color-surface);
+  padding: 0.85rem;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.import-credential-value {
+  margin-top: 0.15rem;
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.import-credential-password {
+  display: inline-block;
+  padding: 0.15rem 0.4rem;
+  border: 1px dashed var(--color-primary);
+  border-radius: 0.4rem;
+  background: var(--color-primary-tint);
+  letter-spacing: 0.08em;
+}
+
+@media print {
+  .import-credential-toolbar {
+    display: none !important;
+  }
+}

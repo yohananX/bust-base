@@ -28,6 +28,16 @@ class Command(BaseCommand):
             '--session',
             help='Academic session name for subject rows that omit session_name',
         )
+        parser.add_argument(
+            '--no-enrol',
+            action='store_true',
+            help='Do not enrol imported students or generate invoices',
+        )
+        parser.add_argument(
+            '--no-invoice',
+            action='store_true',
+            help='Do not generate current-term invoices for imported students',
+        )
 
     def handle(self, *args, **opts):
         # Resolve school by name or short_code
@@ -63,13 +73,50 @@ class Command(BaseCommand):
                 raise CommandError(
                     f"Academic session '{opts['session']}' not found for {school.name}"
                 ) from exc
+        if import_type == 'students':
+            enrol_students = not opts.get('no_enrol', False)
+            importer_kwargs['enrol_students'] = enrol_students
+            importer_kwargs['generate_invoices'] = (
+                enrol_students and not opts.get('no_invoice', False)
+            )
         importer = importer_class(**importer_kwargs)
 
         self.stdout.write(f"Importing {import_type} from {file_path} for school '{school.name}'...")
         if dry_run:
             self.stdout.write(self.style.WARNING("DRY RUN — no changes will be saved"))
 
-        result = importer.import_csv(file_path)
+        try:
+            result = importer.import_csv(file_path)
+        except Exception:
+            failure_message = (
+                "Import failed before any records were saved. "
+                "Check the file and try again."
+            )
+            if not dry_run:
+                log = ImportLog.objects.create(
+                    school=school,
+                    import_type=import_type,
+                    filename=os.path.basename(file_path),
+                    status=ImportLog.Status.FAILED,
+                    total_rows=0,
+                    created_count=0,
+                    skipped_count=0,
+                    error_count=1,
+                    errors=[{'row': 0, 'message': failure_message}],
+                    dry_run=False,
+                )
+                from notifications.utils import notify_admins
+
+                notify_admins(
+                    school=school,
+                    subject=f"Import failed: {log.filename}",
+                    message=(
+                        f"Import of {log.filename} failed. "
+                        "No records from this file were saved."
+                    ),
+                    reference=f"import:{log.id}",
+                )
+            raise CommandError(failure_message)
 
         # Print summary
         self.stdout.write("")
@@ -90,6 +137,7 @@ class Command(BaseCommand):
                 school=school,
                 import_type=import_type,
                 filename=os.path.basename(file_path),
+                status=ImportLog.Status.COMPLETED,
                 total_rows=result['total'],
                 created_count=result['created'],
                 skipped_count=result['skipped'],

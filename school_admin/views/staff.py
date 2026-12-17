@@ -199,7 +199,12 @@ class StaffToggleActiveView(RoleRequiredMixin, View):
 
 
 class StaffDeleteView(RoleRequiredMixin, View):
-    """Hard-delete a staff user. Superusers only."""
+    """Deactivate a staff user while preserving academic and payroll history.
+
+    Accounts are never hard-deleted through this view: deleting the ``User``
+    would cascade to teacher assignments, scores, payroll profiles, payslips
+    and disbursements.
+    """
 
     allowed_roles = [Roles.ADMIN]
 
@@ -210,16 +215,22 @@ class StaffDeleteView(RoleRequiredMixin, View):
 
     def get(self, request, pk):
         if not request.user.is_superuser:
-            raise PermissionDenied("Only superadmins can delete users.")
+            raise PermissionDenied("Only superadmins can deactivate users.")
 
         staff_user = self._get_staff_user(request, pk)
         if staff_user.pk == request.user.pk:
-            messages.warning(request, "You cannot delete your own account.")
+            messages.warning(request, "You cannot deactivate your own account.")
             return redirect('school_admin:staff_list')
 
         from academics.models import TeacherAssignment, Score
         from notifications.models import NotificationLog
         from inventory.models import InventoryProcurement, InventoryTransaction
+        from payroll.models import (
+            PayrollRun,
+            Payslip,
+            SalaryDisbursement,
+            StaffProfile,
+        )
 
         related = {
             'teacher_assignments': TeacherAssignment.objects.filter(teacher=staff_user).count(),
@@ -227,6 +238,12 @@ class StaffDeleteView(RoleRequiredMixin, View):
             'notifications': NotificationLog.objects.filter(recipient=staff_user).count(),
             'procurements': InventoryProcurement.objects.filter(purchased_by=staff_user).count(),
             'inventory_transactions': InventoryTransaction.objects.filter(created_by=staff_user).count(),
+            'staff_profiles': StaffProfile.objects.filter(user=staff_user).count(),
+            'payslips': Payslip.objects.filter(staff__user=staff_user).count(),
+            'payroll_runs': PayrollRun.objects.filter(generated_by=staff_user).count(),
+            'salary_disbursements': SalaryDisbursement.objects.filter(
+                Q(payslip__staff__user=staff_user) | Q(recorded_by=staff_user)
+            ).distinct().count(),
         }
         has_related = any(v > 0 for v in related.values())
 
@@ -239,20 +256,25 @@ class StaffDeleteView(RoleRequiredMixin, View):
 
     def post(self, request, pk):
         if not request.user.is_superuser:
-            raise PermissionDenied("Only superadmins can delete users.")
+            raise PermissionDenied("Only superadmins can deactivate users.")
 
         staff_user = self._get_staff_user(request, pk)
         name = staff_user.get_full_name() or staff_user.username
 
         if staff_user.pk == request.user.pk:
-            messages.warning(request, "You cannot delete your own account.")
+            messages.warning(request, "You cannot deactivate your own account.")
             return redirect('school_admin:staff_list')
 
         try:
             with transaction.atomic():
-                staff_user.delete()
-            messages.success(request, f'Staff "{name}" has been permanently deleted.')
+                staff_user.is_active = False
+                staff_user.save(update_fields=['is_active'])
+            messages.success(
+                request,
+                f'Staff "{name}" has been deactivated. '
+                'Academic and payroll history were preserved.',
+            )
         except Exception as e:
-            messages.error(request, f'Error deleting staff: {e}')
+            messages.error(request, f'Error deactivating staff: {e}')
 
         return redirect('school_admin:staff_list')

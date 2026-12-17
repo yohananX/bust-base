@@ -33,22 +33,32 @@ class CSVImportForm(forms.Form):
             "invalid_choice": "Select a valid academic session for this school.",
         },
     )
+    enrol_students = forms.BooleanField(required=False, initial=True)
+    generate_invoices = forms.BooleanField(required=False, initial=False)
 
     def __init__(self, *args, school, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["academic_session_id"].queryset = AcademicSession.objects.filter(
             school=school,
         )
-        # Session selection is not used by the other importers, even if a stale
-        # browser field is submitted after changing the import type.
-        if self.is_bound and self.data.get("import_type") != "subjects":
+        # Options only apply to their import type, even if stale browser fields
+        # are submitted after changing the import type.
+        if self.is_bound:
             self.data = self.data.copy()
-            self.data["academic_session_id"] = ""
+            if self.data.get("import_type") != "subjects":
+                self.data["academic_session_id"] = ""
+            if self.data.get("import_type") != "students":
+                self.data["enrol_students"] = ""
+                self.data["generate_invoices"] = ""
 
     def clean(self):
         cleaned = super().clean()
         uploaded = cleaned.get("csv_file")
         import_type = cleaned.get("import_type")
+        if import_type == "students" and cleaned.get("generate_invoices") and not cleaned.get("enrol_students"):
+            raise forms.ValidationError(
+                "Select student enrolment before generating invoices."
+            )
         if uploaded is None or not import_type:
             return cleaned
 

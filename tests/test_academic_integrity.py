@@ -10,8 +10,11 @@ ACA-03: a moderation-status change caused by a teacher edit must recompute the
 from datetime import date
 from decimal import Decimal
 
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from academics.models import ClassSubject, Score, Subject, TeacherAssignment, TermResult
 from academics.ranking import compute_positions, compute_term_summary
@@ -240,3 +243,150 @@ class TeacherEditRecomputesAggregateTests(AcademicIntegrityTestCase):
         self.assertFalse(
             TermResult.objects.filter(student=self.student, term=self.term).exists()
         )
+
+
+class ScoreModerationWritePathTests(AcademicIntegrityTestCase):
+    """ACA-04: every score write resets moderation and recomputes results."""
+
+    def test_model_save_resets_moderation_and_recomputes_aggregate(self):
+        score = self._make_score(
+            moderated_by=self.teacher,
+            moderated_at=timezone.now(),
+        )
+        self.assertEqual(score.moderation_status, Score.MODERATION_APPROVED)
+        self.assertTrue(
+            TermResult.objects.filter(student=self.student, term=self.term).exists()
+        )
+
+        score.exam_score = 30
+        score.save()
+
+        score.refresh_from_db()
+        self.assertEqual(score.moderation_status, Score.MODERATION_PENDING)
+        self.assertIsNone(score.moderated_by)
+        self.assertIsNone(score.moderated_at)
+        self.assertFalse(
+            TermResult.objects.filter(student=self.student, term=self.term).exists()
+        )
+
+    def test_position_only_save_does_not_reset_or_recompute(self):
+        score = self._make_score()
+        self.assertTrue(
+            TermResult.objects.filter(student=self.student, term=self.term).exists()
+        )
+
+        score.position = 1
+        score.save(update_fields=["position"])
+
+        score.refresh_from_db()
+        self.assertEqual(score.moderation_status, Score.MODERATION_APPROVED)
+        self.assertEqual(score.position, 1)
+        self.assertTrue(
+            TermResult.objects.filter(student=self.student, term=self.term).exists()
+        )
+
+    def test_django_admin_score_edit_resets_and_recomputes(self):
+        score = self._make_score(
+            moderated_by=self.teacher,
+            moderated_at=timezone.now(),
+        )
+        self.assertTrue(
+            TermResult.objects.filter(student=self.student, term=self.term).exists()
+        )
+        admin_user = User.objects.create_superuser(
+            username="integrity_admin",
+            email="admin@integrity.edu",
+            password="testpass123",
+            school=None,
+            role=Roles.ADMIN,
+        )
+        self.client.force_login(admin_user)
+        url = reverse("admin:academics_score_change", args=[score.pk])
+        data = {
+            "school": self.school.pk,
+            "student": self.student.pk,
+            "class_subject": self.class_subject.pk,
+            "term": self.term.pk,
+            "test_1": "8",
+            "test_2": "9",
+            "test_3": "7",
+            "exam_score": "45",
+            "extra_tests": "{}",
+            "moderation_status": Score.MODERATION_APPROVED,
+            "moderated_by": str(self.teacher.pk),
+            "moderated_at_0": "2025-12-01",
+            "moderated_at_1": "10:00:00",
+            "_save": "Save",
+        }
+
+        response = self.client.post(url, data, HTTP_HOST="localhost")
+
+        self.assertEqual(response.status_code, 302)
+        score.refresh_from_db()
+        self.assertEqual(score.exam_score, 45)
+        self.assertEqual(score.moderation_status, Score.MODERATION_PENDING)
+        self.assertIsNone(score.moderated_by)
+        self.assertIsNone(score.moderated_at)
+        self.assertFalse(
+            TermResult.objects.filter(student=self.student, term=self.term).exists()
+        )
+
+
+class ScoreBoundsValidationTests(AcademicIntegrityTestCase):
+    """ACA-05: ORM writes and extra-test keys enforce score bounds."""
+
+    def test_orm_save_rejects_negative_component(self):
+        with self.assertRaises(ValidationError):
+            self._make_score(test_1=-1)
+
+    def test_orm_save_rejects_over_max_component(self):
+        with self.assertRaises(ValidationError):
+            self._make_score(test_1=11)
+        self.student_user.refresh_from_db()
+        with self.assertRaises(ValidationError):
+            self._make_score(exam_score=71)
+
+    def test_extra_tests_reject_unknown_or_base_keys(self):
+        with self.assertRaises(ValidationError):
+            self._make_score(extra_tests={"test_9": 5})
+        with self.assertRaises(ValidationError):
+            self._make_score(extra_tests={"test_1": 5})
+
+    def test_extra_tests_validate_configured_key_and_bounds(self):
+        self.school.test_max_scores = {
+            "test_1": 10,
+            "test_2": 10,
+            "test_3": 10,
+            "test_4": 10,
+        }
+        self.school.save()
+
+        valid = self._make_score(extra_tests={"test_4": 10})
+        self.assertEqual(valid.total_score, 84)
+
+        for bad_value in (11, -1, "5"):
+            with self.subTest(bad_value=bad_value):
+                with self.assertRaises(ValidationError):
+                    self._make_score(
+                        test_1=1,
+                        extra_tests={"test_4": bad_value},
+                    )
+
+    def test_extra_tests_reject_negative_values(self):
+        self.school.test_max_scores = {
+            "test_1": 10,
+            "test_2": 10,
+            "test_3": 10,
+            "test_4": 10,
+        }
+        self.school.save()
+        with self.assertRaises(ValidationError):
+            self._make_score(test_1=1, extra_tests={"test_4": -2})
+
+    def test_database_check_constraint_rejects_negative_update(self):
+        score = self._make_score()
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Score.objects.filter(pk=score.pk).update(test_1=-1)
+        score.refresh_from_db()
+        self.assertEqual(score.test_1, 8)

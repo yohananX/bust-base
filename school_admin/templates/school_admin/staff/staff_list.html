@@ -89,9 +89,9 @@
                   <i data-lucide="pencil" class="w-4 h-4"></i>
                 </a>
                 {% if request.user.is_superuser %}
-                <a href="{% url 'school_admin:staff_delete' s.pk %}" title="Delete"
+                <a href="{% url 'school_admin:staff_delete' s.pk %}" title="Deactivate"
                    class="p-2 rounded-lg text-ink-muted hover:text-red-600 hover:bg-red-50 transition-colors"
-                   onclick="return confirm('Permanently delete {{ s.get_full_name|default:s.username }}? This cannot be undone.')">
+                   onclick="return confirm('Deactivate {{ s.get_full_name|default:s.username }}? Academic and payroll history will be preserved.')">
                   <i data-lucide="trash-2" class="w-4 h-4"></i>
                 </a>
                 {% endif %}

@@ -274,23 +274,6 @@ class TeacherScoreUpdateView(RoleRequiredMixin, View):
             score.extra_tests = extra
             score.save(update_fields=["extra_tests", "entered_by", "updated_at"])
 
-        # Reset moderation if previously approved/rejected
-        if score.moderation_status in (
-            Score.MODERATION_APPROVED,
-            Score.MODERATION_REJECTED,
-        ):
-            score.moderation_status = Score.MODERATION_PENDING
-            score.moderated_by = None
-            score.moderated_at = None
-            score.save(
-                update_fields=["moderation_status", "moderated_by", "moderated_at"]
-            )
-            # The score just left the official record; refresh positions and
-            # the term aggregate so they cannot keep counting the old mark.
-            from academics.ranking import recompute_offering_results
-
-            recompute_offering_results(score.class_subject.class_offering, score.term)
-
         display_value = value if value is not None else ""
 
         # Build the primary response: return an <input> so the teacher can keep editing
