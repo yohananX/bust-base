@@ -125,9 +125,7 @@ class ProductionGuardTests(SimpleTestCase):
             "placeholder",
         ):
             with self.subTest(key=placeholder):
-                overrides = dict(
-                    _VALID_PRODUCTION, PAYSTACK_SECRET_KEY=placeholder
-                )
+                overrides = dict(_VALID_PRODUCTION, PAYSTACK_SECRET_KEY=placeholder)
                 result = _import_settings(overrides)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("PAYSTACK_SECRET_KEY", result.stderr)
@@ -148,7 +146,6 @@ class ProductionGuardTests(SimpleTestCase):
         self.assertIn("SECURE_SSL_REDIRECT", result.stderr)
         self.assertIn("SECURE_HSTS_SECONDS", result.stderr)
 
-
     def test_short_secret_key_is_refused(self):
         overrides = dict(_VALID_PRODUCTION, SECRET_KEY="short-secret-key-123")
         result = _import_settings(overrides)
@@ -156,9 +153,7 @@ class ProductionGuardTests(SimpleTestCase):
         self.assertIn("SECRET_KEY", result.stderr)
 
     def test_sqlite_database_url_is_refused(self):
-        overrides = dict(
-            _VALID_PRODUCTION, DATABASE_URL="sqlite:///db.sqlite3"
-        )
+        overrides = dict(_VALID_PRODUCTION, DATABASE_URL="sqlite:///db.sqlite3")
         result = _import_settings(overrides)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("DATABASE_URL", result.stderr)
@@ -191,6 +186,17 @@ class ProductionGuardTests(SimpleTestCase):
         )
         result = _import_settings(overrides)
         self.assertEqual(result.returncode, 0, msg=result.stderr)
+
+
+class CiWorkflowTests(SimpleTestCase):
+    def test_ci_local_postgres_url_disables_ssl(self):
+        workflow = (BASE_DIR / ".github" / "workflows" / "test.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            "postgres://ghss_test:ghss_test@localhost:5432/ghss_test?sslmode=disable",
+            workflow,
+        )
 
 
 class LanDeploymentTests(SimpleTestCase):
