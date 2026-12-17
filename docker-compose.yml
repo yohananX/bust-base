@@ -13,6 +13,7 @@ services:
     restart: unless-stopped
 
   web:
+    image: ghcr.io/yohananx/bust-base:${IMAGE_TAG:-latest}
     build: .
     env_file: .env
     ports:
@@ -27,6 +28,7 @@ services:
       # WhiteNoise serves /static/ from Django; no nginx volume needed.
       - media_data:/app/media
       - static_data:/app/staticfiles
+      - backup_data:/app/backups
     depends_on:
       db:
         condition: service_healthy
@@ -38,9 +40,12 @@ services:
       timeout: 10s
       retries: 5
       start_period: 20s
-    restart: unless-stopped
+    # Cap restart attempts so a failing pre-migration backup or migration
+    # stops the rollout instead of crash-looping indefinitely.
+    restart: on-failure:3
 
   worker:
+    image: ghcr.io/yohananx/bust-base:${IMAGE_TAG:-latest}
     build: .
     command: python manage.py qcluster
     env_file: .env
@@ -50,6 +55,7 @@ services:
       SKIP_COLLECTSTATIC: "1"
     volumes:
       - media_data:/app/media
+      - backup_data:/app/backups
     depends_on:
       db:
         condition: service_healthy
@@ -74,4 +80,5 @@ volumes:
   postgres_data:
   media_data:
   static_data:
+  backup_data:
   redis_data:

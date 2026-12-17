@@ -5,11 +5,23 @@ ENV PYTHONUNBUFFERED=1
 ENV DEBUG=False
 
 # libpq: psycopg2 | pango/cairo/gdk-pixbuf: WeasyPrint PDF rendering | fonts: PDF text
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libpq-dev gcc \
-    libpango-1.0-0 libpangoft2-1.0-0 libcairo2 libgdk-pixbuf-2.0-0 libharfbuzz-subset0 \
-    fonts-dejavu-core \
-    && rm -rf /var/lib/apt/lists/*
+# postgresql-client-16 from PGDG provides pg_dump/psql/pg_restore matching the
+# PostgreSQL 16 server used in docker-compose.yml.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        ca-certificates curl gnupg libpq-dev gcc \
+        libpango-1.0-0 libpangoft2-1.0-0 libcairo2 libgdk-pixbuf-2.0-0 libharfbuzz-subset0 \
+        fonts-dejavu-core; \
+    install -d /usr/share/postgresql-common/pgdg; \
+    curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+        | gpg --dearmor -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg; \
+    . /etc/os-release; \
+    echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+        > /etc/apt/sources.list.d/pgdg.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends postgresql-client-16; \
+    rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
@@ -23,7 +35,7 @@ COPY . .
 RUN DEBUG=True SECRET_KEY=build-only-not-a-runtime-secret ALLOWED_HOSTS=* \
     python manage.py collectstatic --noinput
 
-RUN mkdir -p /app/media /app/staticfiles && addgroup --system --gid 1001 appgroup && adduser --system --uid 1001 --gid 1001 appuser && chown -R appuser:appgroup /app
+RUN mkdir -p /app/media /app/staticfiles /app/backups && addgroup --system --gid 1001 appgroup && adduser --system --uid 1001 --gid 1001 appuser && chown -R appuser:appgroup /app
 USER appuser
 
 EXPOSE 8000

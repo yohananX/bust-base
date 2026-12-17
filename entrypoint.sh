@@ -28,13 +28,24 @@ fi
 # kill the container before migrations. Ownership is set at build time and
 # preserved via named volumes (see docker-compose.yml). WhiteNoise serves
 # /static/ directly from Django, so no host bind-mount is required.
-mkdir -p /app/media /app/staticfiles
+mkdir -p /app/media /app/staticfiles /app/backups
 
 # Migrations and collectstatic must run once per deployment, not once per
 # process. The web service owns both; the worker sets the SKIP_* flags.
+# Before applying pending migrations, take a durable pre-migration backup
+# (database + media). If the backup or migration fails, `set -e` stops the
+# rollout instead of leaving a half-migrated database with no dump.
 if [ "${SKIP_MIGRATE:-0}" != "1" ]; then
+    if ! python manage.py migrate --check >/dev/null 2>&1; then
+        echo "Pending migrations detected; creating pre-migration backup..."
+        python manage.py backup_database
+    fi
     echo "Applying database migrations..."
     python manage.py migrate --noinput
+    if [ "${SKIP_SCHEDULES:-0}" != "1" ]; then
+        echo "Ensuring maintenance schedules..."
+        python manage.py setup_schedules
+    fi
 else
     echo "Skipping migrations (SKIP_MIGRATE=1)."
 fi
