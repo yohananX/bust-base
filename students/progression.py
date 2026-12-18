@@ -650,7 +650,7 @@ def confirm_session_preparation(*, preparation, confirmed_by=None):
         _raise('Generate and review student movements before confirmation.')
 
     movements = list(
-        StudentSessionMovement.objects.select_for_update().filter(
+        StudentSessionMovement.objects.select_for_update(of=('self',)).filter(
             school=preparation.school, preparation=preparation
         ).select_related(
             'student',

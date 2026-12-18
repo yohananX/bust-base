@@ -164,7 +164,7 @@ class MediaServingTests(TestCase):
         resp = self._get(path, user)
         self.assertEqual(resp.status_code, 404, f"expected 404 for {path}")
         if getattr(resp, "streaming", False):
-            resp.close()
+            b"".join(resp.streaming_content)
 
     def _assert_allowed(self, path, user=None, cache_control="private, no-store"):
         resp = self._get(path, user)
@@ -277,7 +277,7 @@ class MediaServingTests(TestCase):
         ):
             resp = self._assert_allowed(path, user)
             self.assertEqual(resp["Cache-Control"], "private, no-store")
-            resp.close()
+            b"".join(resp.streaming_content)
 
     def test_post_is_not_allowed(self):
         self.client.force_login(self.admin_a)

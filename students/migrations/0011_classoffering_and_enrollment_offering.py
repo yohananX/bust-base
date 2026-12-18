@@ -21,6 +21,8 @@ Reversing:
 import django.db.models.deletion
 from django.db import migrations, models
 
+from core.migration_utils import flush_deferred_constraints
+
 
 def create_offerings_and_backfill(apps, schema_editor):
     ClassOffering = apps.get_model('students', 'ClassOffering')
@@ -126,6 +128,7 @@ def create_offerings_and_backfill(apps, schema_editor):
         'mapped %(mapped)d enrolment(s).'
         % {'created': offerings_created, 'mapped': enrolments_mapped}
     )
+    flush_deferred_constraints(schema_editor)
 
 
 class Migration(migrations.Migration):

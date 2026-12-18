@@ -17,6 +17,8 @@ snapshotted into every offering-specific configuration.
 import django.db.models.deletion
 from django.db import migrations, models
 
+from core.migration_utils import flush_deferred_constraints
+
 
 MAX_DIAGNOSTICS = 25
 
@@ -298,6 +300,7 @@ def backfill_session_scope(apps, schema_editor):
         f'{created_configs} session clone(s), mapped '
         f'{len(assignment_plan)} assignment(s) and {len(score_plan)} score(s).'
     )
+    flush_deferred_constraints(schema_editor)
 
 
 def reverse_session_scope(apps, schema_editor):
@@ -398,6 +401,7 @@ def reverse_session_scope(apps, schema_editor):
         'Reversed session-scoped academics migration: collapsed '
         f'{deleted_clones} session clone(s).'
     )
+    flush_deferred_constraints(schema_editor)
 
 
 class Migration(migrations.Migration):

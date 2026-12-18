@@ -4,6 +4,8 @@ import django.db.models.deletion
 from django.conf import settings
 from django.db import migrations, models
 
+from core.migration_utils import flush_deferred_constraints
+
 
 def assign_unclassified_stages(apps, schema_editor):
     """Give every legacy unclassified class an explicit tenant-owned stage.
@@ -41,6 +43,7 @@ def assign_unclassified_stages(apps, schema_editor):
             school_id=school_id,
             academic_stage__isnull=True,
         ).update(academic_stage_id=stage.pk)
+    flush_deferred_constraints(schema_editor)
 
 
 class Migration(migrations.Migration):
